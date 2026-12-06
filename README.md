@@ -15,3 +15,8 @@ Publishing: Ctrl+P publishes a work and rebuilds an accessible website
 ## License
 
 This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the LICENSE file.
+
+## Voices
+
+The desktop app can speak with any English voice in Speech Dispatcher (such as OpenEVV and RHVoice) or
+with classic eSpeak. Choose one in the "Voice for all my apps" list. Your choice works in all the apps.

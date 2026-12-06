@@ -15,9 +15,7 @@ import html
 import json
 import os
 import re
-import shutil
 import socket
-import subprocess
 import threading
 import time
 import urllib.request
@@ -28,6 +26,8 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+import app_voices  # noqa: E402
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 APP_ID = "org.nixos.StoryShelf"
@@ -285,6 +285,9 @@ class Reader(Gtk.Window):
         for w in (self.read_b, self.stop_b, big, small, close):
             bar.pack_start(w, False, False, 0)
 
+        box.pack_start(app_voices.voice_row("_Voice for all my apps:", before=self.stop_speech,
+                                            get_rate=lambda: 160), False, False, 0)
+
         self.tv = Gtk.TextView(editable=False, cursor_visible=True,
                                wrap_mode=Gtk.WrapMode.WORD,
                                left_margin=14, right_margin=14,
@@ -352,20 +355,7 @@ class Reader(Gtk.Window):
 
     def read_aloud(self, *a):
         self.stop_speech()
-        exe = shutil.which("espeak-ng") or shutil.which("espeak")
-        if not exe:
-            message(self, "Speech is not installed. Add espeak-ng to your system.", Gtk.MessageType.ERROR)
-            return
-        text = self.chapter_text()
-        self.proc = subprocess.Popen([exe, "-s", "160", "--stdin"], stdin=subprocess.PIPE)
-
-        def feed(p, t):
-            try:
-                p.stdin.write(t.encode("utf-8"))
-                p.stdin.close()
-            except Exception:
-                pass
-        threading.Thread(target=feed, args=(self.proc, text), daemon=True).start()
+        self.proc = app_voices.start(self.chapter_text(), 160)
         self.status.set_text("Reading aloud. Press Alt S to stop.")
 
     def stop_speech(self):
