@@ -11,6 +11,7 @@ folder can be uploaded to any free web host so everyone can read it.
 """
 import copy
 import functools
+import hashlib
 import html
 import json
 import os
@@ -123,8 +124,9 @@ class Store:
                     pass
         return sorted(out, key=lambda w: w.get("title", "").lower())
 
-    def save(self, w):
-        w["updated"] = int(time.time())
+    def save(self, w, touch=True):
+        if touch or not w.get("updated"):
+            w["updated"] = int(time.time())
         tmp = self.path(w["id"]) + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(w, f, indent=2, ensure_ascii=False)
@@ -135,6 +137,96 @@ class Store:
             os.remove(self.path(wid))
         except FileNotFoundError:
             pass
+        self.drop_autosave(wid)
+
+    # people who sign in
+    def people(self):
+        return self.cfg.setdefault("people", {})
+
+    @staticmethod
+    def _hash(pin, salt):
+        return hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 200000).hex()
+
+    def add_person(self, name, pin=""):
+        pid = uuid.uuid4().hex[:10]
+        p = {"name": name, "added": int(time.time())}
+        if pin:
+            p["salt"] = os.urandom(16).hex()
+            p["pin"] = self._hash(pin, p["salt"])
+        self.people()[pid] = p
+        self.save_cfg()
+        return pid
+
+    def has_pin(self, pid):
+        return bool(self.people()[pid].get("pin"))
+
+    def check_pin(self, pid, pin):
+        p = self.people()[pid]
+        return not p.get("pin") or self._hash(pin, p["salt"]) == p["pin"]
+
+    def claim(self, pid):
+        """Give a person the older works that carry their name, from before sign-in existed."""
+        name = self.people()[pid]["name"].strip().lower()
+        for w in self.all():
+            changed = False
+            if not w.get("owner") and author_name(w).strip().lower() == name:
+                w["owner"] = pid
+                changed = True
+            if w.get("published") and not w.get("published_at"):
+                w["published_at"] = w.get("updated") or int(time.time())
+                changed = True
+            if changed:
+                self.save(w, touch=False)
+
+    # the activity log: who signed in, saved and published, and when
+    def log(self, who, what, work=""):
+        rec = {"t": int(time.time()), "who": who, "what": what, "work": work}
+        with open(os.path.join(self.root, "activity.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def read_log(self):
+        out = []
+        try:
+            with open(os.path.join(self.root, "activity.jsonl"), encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+        except FileNotFoundError:
+            pass
+        return out
+
+    # save progress: unsaved writing is copied here every 30 seconds
+    def autosave_path(self, wid):
+        return os.path.join(self.root, "autosave", wid + ".json")
+
+    def autosave(self, w, pid):
+        os.makedirs(os.path.join(self.root, "autosave"), exist_ok=True)
+        tmp = self.autosave_path(w["id"]) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pid": pid, "saved": int(time.time()), "work": w}, f, ensure_ascii=False)
+        os.replace(tmp, self.autosave_path(w["id"]))
+
+    def drop_autosave(self, wid):
+        try:
+            os.remove(self.autosave_path(wid))
+        except FileNotFoundError:
+            pass
+
+    def autosaves(self, pid):
+        d = os.path.join(self.root, "autosave")
+        out = []
+        for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if fn.endswith(".json"):
+                try:
+                    with open(os.path.join(d, fn), encoding="utf-8") as f:
+                        a = json.load(f)
+                except Exception:
+                    continue
+                if a.get("pid") == pid:
+                    out.append(a)
+        return out
 
     def new_work(self, kind):
         return {"id": uuid.uuid4().hex[:12], "title": "", "kind": kind,
@@ -243,6 +335,15 @@ def text_html(kind, text):
     return "".join(f"<p>{html.escape(' '.join(p.split()))}</p>" for p in paras)
 
 
+def when(t, with_time=True):
+    """A date (and time) in plain words, like December 15, 2026 at 2:05 PM."""
+    lt = time.localtime(t)
+    day = "%s %d, %d" % (time.strftime("%B", lt), lt.tm_mday, lt.tm_year)
+    if not with_time:
+        return day
+    return "%s at %d:%02d %s" % (day, (lt.tm_hour % 12) or 12, lt.tm_min, "AM" if lt.tm_hour < 12 else "PM")
+
+
 def author_name(w):
     return (w.get("author") or "").strip() or "Anonymous"
 
@@ -261,7 +362,9 @@ def work_page(w, site_title, nav, author_link):
     minutes = max(1, round(words / 200))
     b = [f"<article><h1>{t}</h1>",
          f"<p class=\"meta\">{KINDS[w['kind']]} by <a href=\"{html.escape(author_link)}\">{name}</a>. "
-         f"{words} words, about {minutes} minute{'s' if minutes != 1 else ''} to read.</p>"]
+         f"{words} words, about {minutes} minute{'s' if minutes != 1 else ''} to read."
+         + (f" Published on {when(w['published_at'], False)}." if w.get("published_at") else "")
+         + "</p>"]
     if w.get("summary"):
         b.append(f"<p><em>{html.escape(w['summary'])}</em></p>")
     chs = w["chapters"]
@@ -291,8 +394,9 @@ def works_list(pub, link_author=None):
                 by = html.escape(author_name(w))
                 if link_author:
                     by = f"<a href=\"{html.escape(link_author(w))}\">{by}</a>"
+                date = (", published %s" % when(w["published_at"], False)) if w.get("published_at") else ""
                 b.append(f"<li><a href=\"work-{w['id']}.html\">{html.escape(w['title'])}</a>"
-                         f" by {by}</li>")
+                         f" by {by}{date}</li>")
             b.append("</ul></section>")
     return b
 
@@ -375,6 +479,15 @@ def build_site(store):
             b.append(f"<li><a href=\"{html.escape(link_of(slug))}\">{html.escape(name_of(slug))}</a>, "
                      f"{n} work{'s' if n != 1 else ''}</li>")
         b.append("</ul></section>")
+    recent = sorted((w for w in pub if w.get("published_at")), key=lambda w: -w["published_at"])[:10]
+    if recent:
+        b.append("<section><h2>Recently published</h2><ol>")
+        for w in recent:
+            slug = author_slug(author_name(w))
+            b.append(f"<li><a href=\"work-{w['id']}.html\">{html.escape(w['title'])}</a> by "
+                     f"<a href=\"{html.escape(link_of(slug))}\">{html.escape(name_of(slug))}</a>, "
+                     f"{when(w['published_at'], False)}</li>")
+        b.append("</ol></section>")
     b += works_list(pub, lambda w: link_of(author_slug(author_name(w))))
     with open(os.path.join(site, "index.html"), "w", encoding="utf-8") as f:
         f.write(page(lt, "".join(b), lt, nav=nav, description="Stories, poems and novels"))
@@ -600,10 +713,18 @@ class Reader(Gtk.Window):
 
 
 # ------------------------------------------------------------------ editor
+def work_key(w):
+    return json.dumps([w["title"].strip(), w.get("summary", "").strip(), w["kind"],
+                       [[c["title"].strip(), c["text"]] for c in w["chapters"]]])
+
+
 class Editor(Gtk.Dialog):
-    def __init__(self, parent, work):
+    def __init__(self, parent, work, store=None, pid=None, draft=None):
         super().__init__(title="Writing: " + (work["title"] or "New " + KINDS[work["kind"]]),
                          transient_for=parent, modal=True)
+        self.store, self.pid = store, pid
+        self.orig = work_key(work)
+        work = draft or work
         self.work = copy.deepcopy(work)
         self.idx, self.loading = 0, False
         self.add_button("_Cancel", Gtk.ResponseType.CANCEL)
@@ -616,7 +737,7 @@ class Editor(Gtk.Dialog):
         grid = Gtk.Grid(column_spacing=8, row_spacing=6)
         area.pack_start(grid, False, False, 0)
         self.title_e = Gtk.Entry(text=work["title"], hexpand=True)
-        self.author_e = Gtk.Entry(text=work.get("author", ""), hexpand=True)
+        self.author_e = Gtk.Entry(text=work.get("author", ""), hexpand=True, editable=False)
         self.sum_e = Gtk.Entry(text=work.get("summary", ""), hexpand=True)
         self.kind_c = Gtk.ComboBoxText()
         for k, v in KINDS.items():
@@ -628,6 +749,8 @@ class Editor(Gtk.Dialog):
             grid.attach(labelled(txt, w), 0, r, 1, 1)
             grid.attach(w, 1, r, 1, 1)
             set_name(w, txt.replace("_", "").rstrip(":"))
+        set_name(self.author_e, "Author", "Works are published under the name of the person who is "
+                 "signed in, on that person's own website.")
 
         self.chapbox = Gtk.Box(spacing=6)
         area.pack_start(self.chapbox, False, False, 0)
@@ -657,11 +780,38 @@ class Editor(Gtk.Dialog):
         sw = Gtk.ScrolledWindow()
         sw.add(self.tv)
         area.pack_start(sw, True, True, 0)
+        self.save_l = Gtk.Label(xalign=0, wrap=True,
+                                label="Your writing is saved automatically every 30 seconds, "
+                                      "so nothing is lost if the computer stops.")
+        area.pack_start(self.save_l, False, False, 0)
         area.show_all()
+        if store and pid:
+            self.timer = GLib.timeout_add_seconds(30, self.autosave_tick)
+            self.connect("destroy", lambda d: GLib.source_remove(self.timer))
         self.refresh_combo()
         self.load_chapter(0)
         self.on_kind(self.kind_c)
         self.title_e.grab_focus()
+        self.last_auto = work_key(self.snapshot())
+
+    def snapshot(self):
+        """The writing as it is now, without changing anything."""
+        self.store_chapter()
+        w = copy.deepcopy(self.work)
+        w["title"] = self.title_e.get_text()
+        w["summary"] = self.sum_e.get_text()
+        w["kind"] = self.kind_c.get_active_id()
+        return w
+
+    def autosave_tick(self):
+        snap = self.snapshot()
+        key = work_key(snap)
+        if key != self.last_auto:
+            self.store.autosave(snap, self.pid)
+            self.last_auto = key
+            self.save_l.set_text("Your writing is saved automatically every 30 seconds. "
+                                 "Last saved copy: %s." % when(time.time()))
+        return True
 
     def on_kind(self, combo):
         self.chapbox.set_visible(combo.get_active_id() == "novel")
@@ -725,6 +875,9 @@ class Editor(Gtk.Dialog):
         while True:
             resp = self.run()
             if resp != Gtk.ResponseType.ACCEPT:
+                if work_key(self.snapshot()) != self.orig and not confirm(
+                        self, "Close without saving? The changes you made will be lost."):
+                    continue
                 return None
             if not self.title_e.get_text().strip():
                 message(self, "Please give your work a title.", Gtk.MessageType.WARNING)
@@ -823,13 +976,169 @@ class OnlineDialog(Gtk.Dialog):
 
 
 # ----------------------------------------------------------------- library
+class SignIn(Gtk.Dialog):
+    NEW = "new"
+
+    def __init__(self, parent, store):
+        super().__init__(title="Sign in to Story Shelf", transient_for=parent, modal=True)
+        self.store = store
+        self.add_button("_Quit", Gtk.ResponseType.CANCEL)
+        self.add_button("_Sign In", Gtk.ResponseType.ACCEPT)
+        self.set_default_response(Gtk.ResponseType.ACCEPT)
+        area = self.get_content_area()
+        area.set_spacing(8)
+        area.set_border_width(10)
+        area.add(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, label=(
+            "Who is writing today? Each person has their own works and their own website. "
+            "Story Shelf keeps a log of who signs in, saves and publishes, and when.")))
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+        area.add(grid)
+        self.who = Gtk.ComboBoxText()
+        people = store.people()
+        for pid in sorted(people, key=lambda k: people[k]["name"].lower()):
+            self.who.append(pid, people[pid]["name"])
+        self.who.append(self.NEW, "Someone new")
+        self.name_e = Gtk.Entry(hexpand=True, activates_default=True)
+        self.pin_e = Gtk.Entry(hexpand=True, activates_default=True, visibility=False,
+                               input_purpose=Gtk.InputPurpose.PIN)
+        self.name_l = labelled("Your _name:", self.name_e)
+        self.pin_l = labelled("_PIN:", self.pin_e)
+        for r, (lab, w, name) in enumerate([(labelled("_Who are you:", self.who), self.who, "Who are you"),
+                                            (self.name_l, self.name_e, "Your name"),
+                                            (self.pin_l, self.pin_e, "PIN")]):
+            grid.attach(lab, 0, r, 1, 1)
+            grid.attach(w, 1, r, 1, 1)
+            set_name(w, name)
+        area.show_all()
+        self.who.connect("changed", self.on_who)
+        last = store.cfg.get("last_person")
+        self.who.set_active_id(last if last in people else (self.NEW if not people else None))
+        if self.who.get_active() < 0:
+            self.who.set_active(0)
+        self.on_who(self.who)
+
+    def on_who(self, combo):
+        new = combo.get_active_id() == self.NEW
+        self.name_l.set_visible(new)
+        self.name_e.set_visible(new)
+        has_pin = new or self.store.has_pin(combo.get_active_id())
+        self.pin_l.set_visible(has_pin)
+        self.pin_e.set_visible(has_pin)
+        self.pin_l.set_text_with_mnemonic("Choose a _PIN, or leave it empty:" if new else "Your _PIN:")
+        set_name(self.pin_e, "PIN, at least 4 numbers. Leave it empty if you do not want one."
+                 if new else "Your PIN")
+        self.pin_e.set_text("")
+
+    def run_valid(self):
+        """Returns the id of the person who signed in, or None to quit."""
+        while True:
+            if self.run() != Gtk.ResponseType.ACCEPT:
+                return None
+            pid, pin = self.who.get_active_id(), self.pin_e.get_text().strip()
+            if pid == self.NEW:
+                name = " ".join(self.name_e.get_text().split())
+                if not name:
+                    message(self, "Please type your name.", Gtk.MessageType.WARNING)
+                    self.name_e.grab_focus()
+                    continue
+                if any(p["name"].lower() == name.lower() for p in self.store.people().values()):
+                    message(self, "Someone named %s is already here. Choose that name in the "
+                                  "Who are you list." % name, Gtk.MessageType.WARNING)
+                    self.who.grab_focus()
+                    continue
+                if pin and (not pin.isdigit() or len(pin) < 4):
+                    message(self, "A PIN needs at least 4 numbers. You can also leave it empty.",
+                            Gtk.MessageType.WARNING)
+                    self.pin_e.grab_focus()
+                    continue
+                pid = self.store.add_person(name, pin)
+                self.store.log(name, "new person added")
+                return pid
+            if not self.store.check_pin(pid, pin):
+                self.store.log(self.store.people()[pid]["name"], "sign-in failed, wrong PIN")
+                message(self, "That PIN is not right. Please try again.", Gtk.MessageType.WARNING)
+                self.pin_e.set_text("")
+                self.pin_e.grab_focus()
+                continue
+            return pid
+
+
+LOG_KINDS = {
+    "signin": ("Sign-in log", {"signed in", "signed out", "sign-in failed, wrong PIN", "new person added"}),
+    "publish": ("Publishing log", {"published", "unpublished", "website uploaded"}),
+    "save": ("Save progress", {"created", "saved", "deleted", "recovered unsaved writing"}),
+}
+
+
+class LogWindow(Gtk.Dialog):
+    def __init__(self, parent, store):
+        super().__init__(title="Sign-in, publishing and save log", transient_for=parent, modal=True)
+        self.store = store
+        self.add_button("_Close", Gtk.ResponseType.CLOSE)
+        self.set_default_size(760, 520)
+        area = self.get_content_area()
+        area.set_spacing(6)
+        area.set_border_width(8)
+        area.add(Gtk.Label(xalign=0, wrap=True, label=(
+            "This log shows who signed in, saved and published, and when. "
+            "It stays on this computer and is not put on the websites.")))
+        row = Gtk.Box(spacing=6)
+        area.add(row)
+        self.kind_c = Gtk.ComboBoxText()
+        self.kind_c.append("all", "Everything")
+        for k, (label, acts) in LOG_KINDS.items():
+            self.kind_c.append(k, label)
+        self.kind_c.set_active(0)
+        self.who_c = Gtk.ComboBoxText()
+        self.who_c.append("", "Everyone")
+        for name in sorted({p["name"] for p in store.people().values()}, key=str.lower):
+            self.who_c.append(name, name)
+        self.who_c.set_active(0)
+        for lab, c, n in (("_Show:", self.kind_c, "Show"), ("_Person:", self.who_c, "Person")):
+            set_name(c, n)
+            row.pack_start(labelled(lab, c), False, False, 0)
+            row.pack_start(c, False, False, 0)
+            c.connect("changed", lambda c: self.fill())
+        self.model = Gtk.ListStore(str, str, str, str)
+        self.tree = Gtk.TreeView(model=self.model)
+        for i, t in enumerate(("When", "Who", "What", "Work")):
+            col = Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i)
+            col.set_resizable(True)
+            self.tree.append_column(col)
+        set_name(self.tree, "Log entries", "Newest first")
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.tree)
+        area.pack_start(sw, True, True, 0)
+        self.count = Gtk.Label(xalign=0)
+        area.add(self.count)
+        self.fill()
+        area.show_all()
+        self.tree.grab_focus()
+
+    def fill(self):
+        kind, who = self.kind_c.get_active_id(), self.who_c.get_active_id()
+        acts = LOG_KINDS[kind][1] if kind in LOG_KINDS else None
+        self.model.clear()
+        for e in reversed(self.store.read_log()):
+            if (acts and e["what"] not in acts) or (who and e["who"] != who):
+                continue
+            self.model.append([when(e["t"]), e["who"], e["what"].capitalize(), e.get("work", "")])
+        n = len(self.model)
+        self.count.set_text("%d entr%s shown, newest first" % (n, "y" if n == 1 else "ies"))
+        it = self.model.get_iter_first()
+        if it:
+            self.tree.set_cursor(self.model.get_path(it))
+
+
 class Library(Gtk.ApplicationWindow):
-    FILTERS = [("all", "All works"), ("story", "Stories"), ("poem", "Poems"),
-               ("novel", "Novels"), ("published", "Published"), ("draft", "Drafts")]
+    FILTERS = [("mine", "My works"), ("all", "Everyone's works"), ("story", "My stories"),
+               ("poem", "My poems"), ("novel", "My novels"), ("published", "My published works"),
+               ("draft", "My drafts")]
 
     def __init__(self, app):
         super().__init__(application=app, title="Story Shelf")
         self.store, self.server = Store(), Server()
+        self.person, self.name = None, ""
         self.set_default_size(820, 580)
         self.accel = Gtk.AccelGroup()
         self.add_accel_group(self.accel)
@@ -848,9 +1157,9 @@ class Library(Gtk.ApplicationWindow):
         row.pack_start(labelled("_Show:", self.filter_c), False, False, 0)
         row.pack_start(self.filter_c, False, False, 0)
 
-        self.model = Gtk.ListStore(str, str, str, str, str, int)
+        self.model = Gtk.ListStore(str, str, str, str, str, int, str)
         self.tree = Gtk.TreeView(model=self.model)
-        for i, t in enumerate(("Title", "Author", "Type", "Status", "Chapters"), 1):
+        for i, t in enumerate(("Title", "Author", "Type", "Status", "Chapters", "Last saved"), 1):
             col = Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i)
             col.set_resizable(True)
             self.tree.append_column(col)
@@ -877,10 +1186,66 @@ class Library(Gtk.ApplicationWindow):
             bar.pack_start(b, False, False, 0)
         self.status = Gtk.Label(xalign=0, margin_start=8, margin_bottom=6)
         box.pack_start(self.status, False, False, 0)
-        self.connect("destroy", lambda w: self.server.stop())
-        self.refresh()
+        self.connect("destroy", self.on_destroy)
         self.show_all()
+
+    # signing in
+    def on_destroy(self, *a):
+        self.server.stop()
+        if self.person:
+            self.store.log(self.name, "signed out")
+
+    def sign_in(self):
+        """Ask who is writing. Returns False if they chose to quit."""
+        dlg = SignIn(self, self.store)
+        pid = dlg.run_valid()
+        dlg.destroy()
+        if not pid:
+            return False
+        self.person, self.name = pid, self.store.people()[pid]["name"]
+        self.store.cfg["last_person"] = pid
+        self.store.save_cfg()
+        self.store.claim(pid)
+        self.store.log(self.name, "signed in")
+        self.set_title("Story Shelf, signed in as %s" % self.name)
+        self.filter_c.set_active(0)
+        self.refresh()
         self.tree.grab_focus()
+        self.say("Signed in as %s. %s" % (self.name, self.status.get_text()))
+        for a in self.store.autosaves(pid):
+            title = a["work"]["title"].strip() or "a work with no title yet"
+            if confirm(self, "Story Shelf kept writing that was not saved: %s, saved automatically on %s. "
+                             "Open it now so you can save it? If you choose No, you will be asked "
+                             "again next time." % (title, when(a["saved"]))):
+                try:
+                    w = self.store.load(a["work"]["id"])
+                except Exception:
+                    w = a["work"]
+                self.store.log(self.name, "recovered unsaved writing", title)
+                self.open_editor(w, draft=a["work"])
+        return True
+
+    def switch_person(self):
+        if self.person:
+            self.store.log(self.name, "signed out")
+        self.person, self.name = None, ""
+        self.model.clear()
+        self.set_title("Story Shelf")
+        if not self.sign_in():
+            self.get_application().quit()
+
+    def own(self, w):
+        if w.get("owner") == self.person:
+            return True
+        owner = self.store.people().get(w.get("owner"), {}).get("name") or author_name(w)
+        message(self, "%s belongs to %s. You can read it, but only %s can change, publish or "
+                      "delete it after signing in." % (w["title"], owner, owner))
+        return False
+
+    def show_log(self):
+        dlg = LogWindow(self, self.store)
+        dlg.run()
+        dlg.destroy()
 
     # menu
     def build_menu(self):
@@ -909,7 +1274,9 @@ class Library(Gtk.ApplicationWindow):
         add(m, "_Edit", self.edit, Gdk.KEY_e)
         add(m, "_Delete", self.delete)
         add(m, "E_xport as Text...", self.export)
-        add(m, "_Quit", self.get_application().quit, Gdk.KEY_q)
+        add(m, "S_witch Person or Sign Out...", self.switch_person, Gdk.KEY_u)
+        add(m, "Sign-in, Publishing and Save _Log...", self.show_log, Gdk.KEY_g)
+        add(m, "_Quit", self.destroy, Gdk.KEY_q)
         m = top("_Publish")
         add(m, "_Publish or Unpublish Selected Work", self.toggle_publish, Gdk.KEY_p)
         self.serve_item = add(m, "Start _Sharing on the Network", self.toggle_server, Gdk.KEY_h)
@@ -938,6 +1305,8 @@ class Library(Gtk.ApplicationWindow):
         self.model.clear()
         row_to_select = None
         for w in self.store.all():
+            if mode != "all" and w.get("owner") != self.person:
+                continue
             if mode in KINDS and w["kind"] != mode:
                 continue
             if mode == "published" and not w.get("published"):
@@ -946,7 +1315,8 @@ class Library(Gtk.ApplicationWindow):
                 continue
             it = self.model.append([w["id"], w["title"], w.get("author") or "Anonymous",
                                     KINDS[w["kind"]], "Published" if w.get("published") else "Draft",
-                                    len(w["chapters"])])
+                                    len(w["chapters"]),
+                                    when(w["updated"]) if w.get("updated") else ""])
             if w["id"] == select:
                 row_to_select = it
         if row_to_select is None:
@@ -965,7 +1335,9 @@ class Library(Gtk.ApplicationWindow):
 
     # actions
     def new(self, kind):
-        self.open_editor(self.store.new_work(kind))
+        w = self.store.new_work(kind)
+        w["owner"], w["author"] = self.person, self.name
+        self.open_editor(w)
 
     def read(self):
         w = self.selected()
@@ -974,15 +1346,19 @@ class Library(Gtk.ApplicationWindow):
 
     def edit(self):
         w = self.selected()
-        if w:
+        if w and self.own(w):
             self.open_editor(w)
 
-    def open_editor(self, w):
-        dlg = Editor(self, w)
+    def open_editor(self, w, draft=None):
+        dlg = Editor(self, w, self.store, self.person, draft)
         res = dlg.run_valid()
         dlg.destroy()
+        self.store.drop_autosave(w["id"])
         if res:
+            res["owner"], res["author"] = self.person, self.name
+            new = not os.path.exists(self.store.path(res["id"]))
             self.store.save(res)
+            self.store.log(self.name, "created" if new else "saved", res["title"])
             if res.get("published"):
                 build_site(self.store)
                 self.sync_online()
@@ -991,10 +1367,13 @@ class Library(Gtk.ApplicationWindow):
 
     def toggle_publish(self):
         w = self.selected()
-        if not w:
+        if not w or not self.own(w):
             return
         w["published"] = not w.get("published")
-        self.store.save(w)
+        if w["published"]:
+            w["published_at"] = int(time.time())
+        self.store.save(w, touch=False)
+        self.store.log(self.name, "published" if w["published"] else "unpublished", w["title"])
         n = build_site(self.store)
         self.refresh(w["id"])
         self.sync_online()
@@ -1014,8 +1393,9 @@ class Library(Gtk.ApplicationWindow):
 
     def delete(self):
         w = self.selected()
-        if w and confirm(self, "Delete %s permanently?" % w["title"]):
+        if w and self.own(w) and confirm(self, "Delete %s permanently?" % w["title"]):
             self.store.delete(w["id"])
+            self.store.log(self.name, "deleted", w["title"])
             build_site(self.store)
             self.sync_online()
             self.refresh()
@@ -1093,8 +1473,10 @@ class Library(Gtk.ApplicationWindow):
                 self.say("Upload failed")
                 message(self, "Could not upload your website: %s" % err, Gtk.MessageType.ERROR)
             elif quiet:
+                self.store.log(self.name or "Story Shelf", "website uploaded")
                 self.say("Website updated at %s" % url)
             else:
+                self.store.log(self.name or "Story Shelf", "website uploaded")
                 self.say("Website is online")
                 self.show_link(first=True)
             if self._upload_again:
@@ -1218,6 +1600,8 @@ class Library(Gtk.ApplicationWindow):
                 "Control K new novel. Control E edit, Control R read, Delete removes. "
                 "Control P publishes or unpublishes. Control H starts or stops network sharing. "
                 "Control O puts your website online and gives you a link to share. "
+                "Control U switches person or signs out. Control G shows the sign-in, publishing "
+                "and save log. While you write, your work is saved automatically every 30 seconds. "
                 "Control L shows the website links again: each author's own link and the whole library. "
                 "Control B browses an online library. "
                 "In the reader: Alt A reads aloud, Alt S stops, Control plus and minus change "
@@ -1229,8 +1613,14 @@ class App(Gtk.Application):
         super().__init__(application_id=APP_ID)
 
     def do_activate(self):
-        win = self.props.active_window or Library(self)
+        win = self.props.active_window
+        if win:
+            win.present()
+            return
+        win = Library(self)
         win.present()
+        if not win.sign_in():
+            win.destroy()
 
 
 if __name__ == "__main__":
