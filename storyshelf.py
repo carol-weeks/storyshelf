@@ -20,6 +20,7 @@ import socket
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.request
 import uuid
 
@@ -144,21 +145,95 @@ class Store:
 
 # ---------------------------------------------------------- site publishing
 CSS = """
-body{font-family:Georgia,serif;font-size:1.25rem;line-height:1.7;max-width:42rem;
-margin:0 auto;padding:1rem;background:#fff;color:#111}
-a{color:#0033cc}a:focus{outline:3px solid #000;background:#ffe066}
-.skip{position:absolute;left:-999px}.skip:focus{left:0;top:0;background:#fff;padding:.5rem}
+:root{--size:1.25rem;--bg:#fff;--fg:#111;--link:#0033cc;--panel:#eef1f6}
+:root[data-theme=dark]{--bg:#111;--fg:#f2f2f2;--link:#9ec1ff;--panel:#262a33}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111;--fg:#f2f2f2;--link:#9ec1ff;--panel:#262a33}}
+[hidden]{display:none!important}
+body{font-family:Georgia,"Times New Roman",serif;font-size:var(--size);line-height:1.7;
+max-width:42rem;margin:0 auto;padding:1rem;background:var(--bg);color:var(--fg)}
+a{color:var(--link);text-decoration:underline;text-underline-offset:.15em}
+a:focus,button:focus{outline:3px solid var(--fg);outline-offset:2px}
+a:focus{background:#ffe066;color:#000}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:.5rem;top:.5rem;background:#ffe066;color:#000;padding:.5rem;z-index:9}
+header{border-bottom:2px solid var(--fg);margin-bottom:1rem}
+.site-title{font-size:1.4em;font-weight:bold;margin:.5rem 0}
+nav ul{list-style:none;padding:0;margin:.3rem 0;display:flex;flex-wrap:wrap;gap:.3rem 1.5rem}
+.tools{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0 1rem}
+button{font:inherit;font-size:.8em;min-height:44px;min-width:44px;padding:.3rem .9rem;
+border:2px solid var(--fg);border-radius:.4rem;background:var(--panel);color:var(--fg);cursor:pointer}
+h1,h2{line-height:1.3}li{margin:.4rem 0}
+.meta{font-style:italic}
+.link-box{background:var(--panel);padding:.5rem .8rem;border-radius:.4rem;word-break:break-all}
+footer{border-top:2px solid var(--fg);margin-top:2rem;padding-top:.5rem;font-size:.9em}
 .poem{white-space:pre-line}
-@media (prefers-color-scheme:dark){body{background:#111;color:#eee}a{color:#8ab4ff}}
+@media print{.tools,.skip,nav,#status{display:none}}
+"""
+
+# Reading tools for everyone: bigger or smaller text, light or dark colours,
+# and reading aloud with the browser's own voice. Screen reader users hear
+# every change through the status message. Works without these, too.
+JS = r"""
+(function(){
+var d=document.documentElement;
+function get(k){try{return localStorage.getItem(k)}catch(e){return null}}
+function put(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+var size=parseFloat(get("ss-size"))||1.25,theme=get("ss-theme")||"";
+var st=document.getElementById("status");
+function say(m){st.textContent="";setTimeout(function(){st.textContent=m},60)}
+function dark(){return theme?theme==="dark":matchMedia("(prefers-color-scheme: dark)").matches}
+function apply(){d.style.setProperty("--size",size+"rem");
+ if(theme)d.setAttribute("data-theme",theme);else d.removeAttribute("data-theme");
+ document.getElementById("theme").textContent=dark()?"Light colors":"Dark colors"}
+function by(id,f){document.getElementById(id).addEventListener("click",f)}
+document.getElementById("tools").hidden=false;
+by("bigger",function(){size=Math.min(3,Math.round((size+0.25)*100)/100);put("ss-size",size);apply();
+ say("Text size "+Math.round(size/1.25*100)+" percent")});
+by("smaller",function(){size=Math.max(0.875,Math.round((size-0.25)*100)/100);put("ss-size",size);apply();
+ say("Text size "+Math.round(size/1.25*100)+" percent")});
+by("theme",function(){theme=dark()?"light":"dark";put("ss-theme",theme);apply();
+ say(theme==="dark"?"Dark colors on":"Light colors on")});
+var art=document.querySelector("article"),rb=document.getElementById("read"),sb=document.getElementById("stop");
+if(art&&window.speechSynthesis){
+ rb.hidden=false;
+ by("read",function(){speechSynthesis.cancel();
+  var parts=art.querySelectorAll("h1,h2,p,.poem");
+  for(var i=0;i<parts.length;i++){var t=parts[i].textContent.trim();
+   if(t)speechSynthesis.speak(new SpeechSynthesisUtterance(t))}
+  rb.hidden=true;sb.hidden=false;sb.focus();
+  var u=new SpeechSynthesisUtterance(" ");u.onend=function(){rb.hidden=false;sb.hidden=true};
+  speechSynthesis.speak(u)});
+ by("stop",function(){speechSynthesis.cancel();sb.hidden=true;rb.hidden=false;rb.focus();say("Reading stopped")});
+}
+apply();
+})();
 """
 
 
-def page(title, body):
-    return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            f"<title>{html.escape(title)}</title><style>{CSS}</style></head><body>"
-            "<a class=\"skip\" href=\"#main\">Skip to content</a>"
-            f"<main id=\"main\">{body}</main></body></html>")
+def page(title, body, site_title, home="index.html", nav=(), description=""):
+    links = "".join(f"<li><a href=\"{html.escape(h)}\">{html.escape(t)}</a></li>" for t, h in nav)
+    desc = html.escape(description or title)
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        f"<title>{html.escape(title)}</title><meta name=\"description\" content=\"{desc}\">"
+        f"<meta property=\"og:title\" content=\"{html.escape(title)}\">"
+        f"<meta property=\"og:description\" content=\"{desc}\">"
+        f"<style>{CSS}</style></head><body>"
+        "<a class=\"skip\" href=\"#main\">Skip to content</a>"
+        f"<header><p class=\"site-title\"><a href=\"{html.escape(home)}\">{html.escape(site_title)}</a></p>"
+        + (f"<nav aria-label=\"Site\"><ul>{links}</ul></nav>" if links else "")
+        + "<div class=\"tools\" id=\"tools\" role=\"group\" aria-label=\"Reading tools\" hidden>"
+        "<button type=\"button\" id=\"read\" hidden>Read aloud</button>"
+        "<button type=\"button\" id=\"stop\" hidden>Stop reading</button>"
+        "<button type=\"button\" id=\"bigger\">Bigger text</button>"
+        "<button type=\"button\" id=\"smaller\">Smaller text</button>"
+        "<button type=\"button\" id=\"theme\">Dark colors</button></div>"
+        "<p id=\"status\" role=\"status\" aria-live=\"polite\"></p></header>"
+        f"<main id=\"main\">{body}</main>"
+        "<footer><p>Made with Story Shelf, an app that blind and sighted writers can use. "
+        "Every page works with screen readers and the keyboard.</p></footer>"
+        f"<script>{JS}</script></body></html>")
 
 
 def text_html(kind, text):
@@ -168,11 +243,25 @@ def text_html(kind, text):
     return "".join(f"<p>{html.escape(' '.join(p.split()))}</p>" for p in paras)
 
 
-def work_page(w):
+def author_name(w):
+    return (w.get("author") or "").strip() or "Anonymous"
+
+
+def author_slug(name):
+    """Turn an author's name into the part of their website link, like carol-ann-weeks."""
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:60].strip("-")
+    return s or "anonymous"
+
+
+def work_page(w, site_title, nav, author_link):
     t = html.escape(w["title"])
-    b = ["<p><a href=\"index.html\">Back to the library</a></p>",
-         f"<article><h1>{t}</h1>",
-         f"<p>{KINDS[w['kind']]} by {html.escape(w.get('author') or 'Anonymous')}</p>"]
+    name = html.escape(author_name(w))
+    words = sum(word_count(c["text"]) for c in w["chapters"])
+    minutes = max(1, round(words / 200))
+    b = [f"<article><h1>{t}</h1>",
+         f"<p class=\"meta\">{KINDS[w['kind']]} by <a href=\"{html.escape(author_link)}\">{name}</a>. "
+         f"{words} words, about {minutes} minute{'s' if minutes != 1 else ''} to read.</p>"]
     if w.get("summary"):
         b.append(f"<p><em>{html.escape(w['summary'])}</em></p>")
     chs = w["chapters"]
@@ -186,33 +275,109 @@ def work_page(w):
         if w["kind"] == "novel":
             b.append(f"<h2>{html.escape(c['title'] or 'Chapter %d' % i)}</h2>")
         b.append(text_html(w["kind"], c["text"]) + "</section>")
-    b.append("</article><p><a href=\"index.html\">Back to the library</a></p>")
-    return page(w["title"], "".join(b))
+    b.append("</article><p><a href=\"index.html\">Back to all works</a></p>")
+    desc = w.get("summary") or "%s by %s" % (w["title"], author_name(w))
+    return page("%s by %s" % (w["title"], author_name(w)), "".join(b), site_title, nav=nav,
+                description=desc)
 
 
-def build_site(store):
-    site = store.cfg["site_dir"]
-    os.makedirs(site, exist_ok=True)
-    pub = [w for w in store.all() if w.get("published")]
-    for fn in os.listdir(site):
-        if fn.startswith("work-") and fn.endswith(".html"):
-            os.remove(os.path.join(site, fn))
-    for w in pub:
-        with open(os.path.join(site, "work-%s.html" % w["id"]), "w", encoding="utf-8") as f:
-            f.write(work_page(w))
-    lt = store.cfg["library_title"]
-    b = [f"<h1>{html.escape(lt)}</h1>",
-         f"<p>{len(pub)} published works. Select a title to read it.</p>"]
+def works_list(pub, link_author=None):
+    b = []
     for kind in KINDS:
         items = [w for w in pub if w["kind"] == kind]
         if items:
             b.append(f"<section><h2>{PLURAL[kind]}</h2><ul>")
             for w in items:
+                by = html.escape(author_name(w))
+                if link_author:
+                    by = f"<a href=\"{html.escape(link_author(w))}\">{by}</a>"
                 b.append(f"<li><a href=\"work-{w['id']}.html\">{html.escape(w['title'])}</a>"
-                         f" by {html.escape(w.get('author') or 'Anonymous')}</li>")
+                         f" by {by}</li>")
             b.append("</ul></section>")
+    return b
+
+
+def write_site(folder, pages, works, title):
+    """Write a site folder from scratch: index.html, one page per work and works.json."""
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    for fn, text in pages.items():
+        with open(os.path.join(folder, fn), "w", encoding="utf-8") as f:
+            f.write(text)
+    with open(os.path.join(folder, "works.json"), "w", encoding="utf-8") as f:
+        json.dump({"library": title, "works": works}, f, ensure_ascii=False, indent=1)
+
+
+def build_site(store):
+    """Build the whole library in the website folder, plus one site for each author
+    in its authors/<name> folder. Online, each author's site gets its own link."""
+    site = store.cfg["site_dir"]
+    os.makedirs(site, exist_ok=True)
+    pub = [w for w in store.all() if w.get("published")]
+    lt = store.cfg["library_title"]
+    lib_url = store.cfg.get("online_url") or ""
+    known = store.cfg.setdefault("author_sites", {})
+    authors = {}
+    for w in pub:
+        authors.setdefault(author_slug(author_name(w)), []).append(w)
+    for slug, info in known.items():
+        authors.setdefault(slug, [])
+
+    def name_of(slug):
+        return author_name(authors[slug][0]) if authors[slug] else known[slug].get("name", slug)
+
+    def link_of(slug):
+        return (known.get(slug) or {}).get("url") or "authors/%s/index.html" % slug
+
+    # one site for each author
+    adir = os.path.join(site, "authors")
+    os.makedirs(adir, exist_ok=True)
+    for slug, works in authors.items():
+        name = name_of(slug)
+        st = "%s's Stories" % name
+        own = (known.get(slug) or {}).get("url")
+        nav = [("%s's works" % name, "index.html")]
+        nav.append(("The whole library", lib_url or "../../index.html"))
+        pages = {"work-%s.html" % w["id"]: work_page(w, st, nav, "index.html") for w in works}
+        b = [f"<h1>{html.escape(st)}</h1>"]
+        if works:
+            b.append(f"<p>{len(works)} published work{'s' if len(works) != 1 else ''} by "
+                     f"{html.escape(name)}. Choose a title to read it.</p>")
+            b += works_list(works)
+        else:
+            b.append("<p>No works are published here right now. Please come back later.</p>")
+        if own:
+            b.append("<h2>Share this page</h2><p>The link to these works is:</p>"
+                     f"<p class=\"link-box\">{html.escape(own)}</p>")
+        pages["index.html"] = page(st, "".join(b), st, nav=nav,
+                                   description="Stories, poems and novels by %s" % name)
+        write_site(os.path.join(adir, slug), pages, works, st)
+    for fn in os.listdir(adir):
+        if fn not in authors:
+            shutil.rmtree(os.path.join(adir, fn), ignore_errors=True)
+
+    # the whole library
+    for fn in os.listdir(site):
+        if fn.startswith("work-") and fn.endswith(".html"):
+            os.remove(os.path.join(site, fn))
+    nav = [("All works", "index.html")]
+    for w in pub:
+        with open(os.path.join(site, "work-%s.html" % w["id"]), "w", encoding="utf-8") as f:
+            f.write(work_page(w, lt, nav, link_of(author_slug(author_name(w)))))
+    b = [f"<h1>{html.escape(lt)}</h1>",
+         f"<p>{len(pub)} published works. Choose a title to read it, "
+         "or choose an author to visit their own page.</p>"]
+    with_works = [s for s in authors if authors[s]]
+    if with_works:
+        b.append("<section><h2>Authors</h2><ul>")
+        for slug in sorted(with_works, key=lambda s: name_of(s).lower()):
+            n = len(authors[slug])
+            b.append(f"<li><a href=\"{html.escape(link_of(slug))}\">{html.escape(name_of(slug))}</a>, "
+                     f"{n} work{'s' if n != 1 else ''}</li>")
+        b.append("</ul></section>")
+    b += works_list(pub, lambda w: link_of(author_slug(author_name(w))))
     with open(os.path.join(site, "index.html"), "w", encoding="utf-8") as f:
-        f.write(page(lt, "".join(b)))
+        f.write(page(lt, "".join(b), lt, nav=nav, description="Stories, poems and novels"))
     with open(os.path.join(site, "works.json"), "w", encoding="utf-8") as f:
         json.dump({"library": lt, "works": pub}, f, ensure_ascii=False, indent=1)
     return len(pub)
@@ -229,46 +394,60 @@ def _run(args, cwd=None, check=True):
     return r
 
 
-def publish_online(store):
-    """Upload the website folder to a free GitHub Pages site and return its link."""
-    for tool in ("git", "gh"):
-        if not shutil.which(tool):
-            raise RuntimeError("The %s program is missing, so the website cannot be uploaded." % tool)
-    build_site(store)
-    owner = _run(["gh", "api", "user", "-q", ".login"]).stdout.strip()
-    repo = store.cfg.get("online_repo") or "storyshelf-library"
-    full = "%s/%s" % (owner, repo)
-    work = os.path.join(store.root, "online")
+def _upload(full, src, work, author, description):
+    """Make the GitHub repository `full` hold exactly the files in `src`, served by GitHub Pages."""
     if not os.path.isdir(os.path.join(work, ".git")):
         shutil.rmtree(work, ignore_errors=True)
         if _run(["gh", "repo", "view", full], check=False).returncode != 0:
-            _run(["gh", "repo", "create", full, "--public",
-                  "--description", "Stories, poems and novels published with Story Shelf"])
+            _run(["gh", "repo", "create", full, "--public", "--description", description])
         os.makedirs(work)
         _run(["git", "init", "-q", "-b", "main"], cwd=work)
         _run(["git", "remote", "add", "origin", "https://github.com/%s.git" % full], cwd=work)
         _run(["git", "pull", "-q", "origin", "main"], cwd=work, check=False)
-    _run(["git", "config", "user.name", store.cfg.get("author") or owner], cwd=work)
+    _run(["git", "config", "user.name", author], cwd=work)
     _run(["git", "config", "user.email", NOREPLY], cwd=work)
     for fn in os.listdir(work):
-        if fn.startswith("work-") or fn in ("index.html", "works.json"):
-            os.remove(os.path.join(work, fn))
-    site = store.cfg["site_dir"]
-    for fn in os.listdir(site):
-        if fn.startswith("work-") or fn in ("index.html", "works.json"):
-            shutil.copy(os.path.join(site, fn), work)
+        if fn != ".git":
+            p = os.path.join(work, fn)
+            shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+    shutil.copytree(src, work, dirs_exist_ok=True)
     open(os.path.join(work, ".nojekyll"), "w").close()
     _run(["git", "add", "-A"], cwd=work)
     if _run(["git", "diff", "--cached", "--quiet"], cwd=work, check=False).returncode != 0:
-        _run(["git", "commit", "-q", "-m", "Update the library"], cwd=work)
+        _run(["git", "commit", "-q", "-m", "Update the website"], cwd=work)
     _run(["git", "push", "-q", "-u", "origin", "main"], cwd=work)
     if _run(["gh", "api", "repos/%s/pages" % full], check=False).returncode != 0:
         _run(["gh", "api", "-X", "POST", "repos/%s/pages" % full,
               "-f", "source[branch]=main", "-f", "source[path]=/"])
-    url = "https://%s.github.io/%s/" % (owner.lower(), repo)
-    store.cfg["online_url"] = url
+
+
+def publish_online(store):
+    """Put the whole library and each author's own site on free GitHub Pages.
+    Returns the library link. Each author's link is in cfg["author_sites"]."""
+    for tool in ("git", "gh"):
+        if not shutil.which(tool):
+            raise RuntimeError("The %s program is missing, so the website cannot be uploaded." % tool)
+    owner = _run(["gh", "api", "user", "-q", ".login"]).stdout.strip()
+    repo = store.cfg.get("online_repo") or "storyshelf-library"
+    base = "https://%s.github.io/" % owner.lower()
+    store.cfg["online_url"] = base + repo + "/"
+    sites = store.cfg.setdefault("author_sites", {})
+    for w in store.all():
+        if w.get("published"):
+            name = author_name(w)
+            slug = author_slug(name)
+            sites[slug] = {"name": name, "url": base + slug + "-stories/"}
     store.save_cfg()
-    return url
+    build_site(store)
+    site = store.cfg["site_dir"]
+    me = store.cfg.get("author") or owner
+    _upload("%s/%s" % (owner, repo), site, os.path.join(store.root, "online"), me,
+            "Stories, poems and novels published with Story Shelf")
+    for slug, info in sites.items():
+        _upload("%s/%s-stories" % (owner, slug), os.path.join(site, "authors", slug),
+                os.path.join(store.root, "online-authors", slug), info["name"],
+                "Stories, poems and novels by %s, published with Story Shelf" % info["name"])
+    return store.cfg["online_url"]
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -735,7 +914,7 @@ class Library(Gtk.ApplicationWindow):
         add(m, "_Publish or Unpublish Selected Work", self.toggle_publish, Gdk.KEY_p)
         self.serve_item = add(m, "Start _Sharing on the Network", self.toggle_server, Gdk.KEY_h)
         add(m, "Publish _Online and Get My Website Link", self.go_online, Gdk.KEY_o)
-        add(m, "Show My _Website Link", self.show_link, Gdk.KEY_l)
+        add(m, "Show My _Website Links", self.show_link, Gdk.KEY_l)
         add(m, "Re_build Website", self.rebuild, Gdk.KEY_b, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "Set Website _Folder...", self.set_folder)
         add(m, "Set My Author _Name and Library Title...", self.set_identity)
@@ -820,8 +999,10 @@ class Library(Gtk.ApplicationWindow):
         self.refresh(w["id"])
         self.sync_online()
         if w["published"]:
+            own = self.store.cfg.get("author_sites", {}).get(author_slug(author_name(w)))
             if self.store.cfg.get("online_url"):
-                where = "It will be on your website in a minute or two: %s" % self.store.cfg["online_url"]
+                where = ("It will be online in a minute or two at %s"
+                         % (own["url"] if own else self.store.cfg["online_url"]))
             elif self.server.running:
                 where = "Readers on your network can open %s" % self.url()
             else:
@@ -922,24 +1103,40 @@ class Library(Gtk.ApplicationWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def site_links(self):
+        """(label, link) for the whole library and for each author's own website."""
+        cfg = self.store.cfg
+        out = [("The whole library", cfg["online_url"])] if cfg.get("online_url") else []
+        sites = cfg.get("author_sites", {})
+        for slug in sorted(sites, key=lambda k: sites[k]["name"].lower()):
+            out.append(("%s's own website" % sites[slug]["name"], sites[slug]["url"]))
+        return out
+
     def show_link(self, first=False):
-        url = self.store.cfg.get("online_url")
-        if not url:
+        links = self.site_links()
+        if not links:
             message(self, "Your website is not online yet. Choose Publish Online from the Publish "
                           "menu, or press Control O, to get a link you can share.")
             return
-        dlg = Gtk.Dialog(title="My website link", transient_for=self, modal=True)
+        dlg = Gtk.Dialog(title="Website links", transient_for=self, modal=True)
         dlg.add_button("_Close", Gtk.ResponseType.CLOSE)
         box = dlg.get_content_area()
         box.set_spacing(8)
         box.set_border_width(10)
         text = (("Your stories are online. " if first else "")
-                + "Anyone can read your published works at this link. "
+                + "Every author has their own website with their name in the link, "
+                "and the whole library has one too. Choose whose link you want, then copy it. "
                 "A new website can take a few minutes to start working.")
         info = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=60)
         box.add(info)
-        entry = Gtk.Entry(text=url, editable=False, hexpand=True)
-        set_name(entry, "Website link", text)
+        combo = Gtk.ComboBoxText()
+        for i, (label, url) in enumerate(links):
+            combo.append(str(i), label)
+        set_name(combo, "Whose link")
+        box.add(labelled("_Whose link:", combo))
+        box.add(combo)
+        entry = Gtk.Entry(editable=False, hexpand=True)
+        set_name(entry, "Website link")
         box.add(labelled("Website _link:", entry))
         box.add(entry)
         row = Gtk.Box(spacing=6)
@@ -949,15 +1146,30 @@ class Library(Gtk.ApplicationWindow):
         row.pack_start(open_b, False, False, 0)
         box.add(row)
 
+        def current():
+            return links[int(combo.get_active_id() or 0)]
+
+        def changed(c):
+            label, url = current()
+            entry.set_text(url)
+            entry.get_accessible().set_description("%s: %s" % (label, url))
+
         def do_copy(b):
+            label, url = current()
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(url, -1)
-            info.set_text("The link is copied. Paste it with Control V into an email or message.")
+            info.set_text("The link to %s is copied. Paste it with Control V into an email "
+                          "or message." % (label[0].lower() + label[1:] if label.startswith("The ") else label))
             self.say("Link copied")
 
+        combo.connect("changed", changed)
         copy_b.connect("clicked", do_copy)
-        open_b.connect("clicked", lambda b: Gtk.show_uri_on_window(self, url, Gdk.CURRENT_TIME))
+        open_b.connect("clicked", lambda b: Gtk.show_uri_on_window(self, current()[1], Gdk.CURRENT_TIME))
+        mine = author_slug(self.store.cfg.get("author") or "")
+        pick = next((i for i, (lab, url) in enumerate(links)
+                     if url.rstrip("/").endswith("/%s-stories" % mine)), 0)
+        combo.set_active(pick)
         dlg.show_all()
-        entry.grab_focus()
+        combo.grab_focus()
         dlg.run()
         dlg.destroy()
 
@@ -1006,7 +1218,7 @@ class Library(Gtk.ApplicationWindow):
                 "Control K new novel. Control E edit, Control R read, Delete removes. "
                 "Control P publishes or unpublishes. Control H starts or stops network sharing. "
                 "Control O puts your website online and gives you a link to share. "
-                "Control L shows that link again. "
+                "Control L shows the website links again: each author's own link and the whole library. "
                 "Control B browses an online library. "
                 "In the reader: Alt A reads aloud, Alt S stops, Control plus and minus change "
                 "text size, Escape closes. Every button also has an underlined letter, use Alt plus that letter.")
