@@ -2,7 +2,7 @@
 
 pkgs.python3Packages.buildPythonApplication {
   pname = "storyshelf";
-  version = "1.1.0";
+  version = "1.2.0";
   format = "other";
   src = ./.;
 
@@ -20,7 +20,7 @@ pkgs.python3Packages.buildPythonApplication {
     install -Dm644 storyshelf.desktop $out/share/applications/storyshelf.desktop
   '';
   preFixup = ''
-    makeWrapperArgs+=("''${gappsWrapperArgs[@]}" --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.espeak-ng ]})
+    makeWrapperArgs+=("''${gappsWrapperArgs[@]}" --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.espeak-ng pkgs.git pkgs.gh ]})
   '';
 
   meta = {

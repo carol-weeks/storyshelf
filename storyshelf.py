@@ -15,7 +15,9 @@ import html
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import urllib.request
@@ -91,7 +93,8 @@ class Store:
         self.cfg_path = os.path.join(self.root, "config.json")
         self.cfg = {"author": "", "library_title": "My Story Shelf",
                     "site_dir": os.path.join(self.root, "public"),
-                    "port": 8080, "last_url": ""}
+                    "port": 8080, "last_url": "",
+                    "online_repo": "storyshelf-library", "online_url": ""}
         try:
             with open(self.cfg_path, encoding="utf-8") as f:
                 self.cfg.update(json.load(f))
@@ -213,6 +216,59 @@ def build_site(store):
     with open(os.path.join(site, "works.json"), "w", encoding="utf-8") as f:
         json.dump({"library": lt, "works": pub}, f, ensure_ascii=False, indent=1)
     return len(pub)
+
+
+# ------------------------------------------------------- online publishing
+NOREPLY = "365268830+carol-weeks@users.noreply.github.com"
+
+
+def _run(args, cwd=None, check=True):
+    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=300)
+    if check and r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip() or "%s failed" % args[0])
+    return r
+
+
+def publish_online(store):
+    """Upload the website folder to a free GitHub Pages site and return its link."""
+    for tool in ("git", "gh"):
+        if not shutil.which(tool):
+            raise RuntimeError("The %s program is missing, so the website cannot be uploaded." % tool)
+    build_site(store)
+    owner = _run(["gh", "api", "user", "-q", ".login"]).stdout.strip()
+    repo = store.cfg.get("online_repo") or "storyshelf-library"
+    full = "%s/%s" % (owner, repo)
+    work = os.path.join(store.root, "online")
+    if not os.path.isdir(os.path.join(work, ".git")):
+        shutil.rmtree(work, ignore_errors=True)
+        if _run(["gh", "repo", "view", full], check=False).returncode != 0:
+            _run(["gh", "repo", "create", full, "--public",
+                  "--description", "Stories, poems and novels published with Story Shelf"])
+        os.makedirs(work)
+        _run(["git", "init", "-q", "-b", "main"], cwd=work)
+        _run(["git", "remote", "add", "origin", "https://github.com/%s.git" % full], cwd=work)
+        _run(["git", "pull", "-q", "origin", "main"], cwd=work, check=False)
+    _run(["git", "config", "user.name", store.cfg.get("author") or owner], cwd=work)
+    _run(["git", "config", "user.email", NOREPLY], cwd=work)
+    for fn in os.listdir(work):
+        if fn.startswith("work-") or fn in ("index.html", "works.json"):
+            os.remove(os.path.join(work, fn))
+    site = store.cfg["site_dir"]
+    for fn in os.listdir(site):
+        if fn.startswith("work-") or fn in ("index.html", "works.json"):
+            shutil.copy(os.path.join(site, fn), work)
+    open(os.path.join(work, ".nojekyll"), "w").close()
+    _run(["git", "add", "-A"], cwd=work)
+    if _run(["git", "diff", "--cached", "--quiet"], cwd=work, check=False).returncode != 0:
+        _run(["git", "commit", "-q", "-m", "Update the library"], cwd=work)
+    _run(["git", "push", "-q", "-u", "origin", "main"], cwd=work)
+    if _run(["gh", "api", "repos/%s/pages" % full], check=False).returncode != 0:
+        _run(["gh", "api", "-X", "POST", "repos/%s/pages" % full,
+              "-f", "source[branch]=main", "-f", "source[path]=/"])
+    url = "https://%s.github.io/%s/" % (owner.lower(), repo)
+    store.cfg["online_url"] = url
+    store.save_cfg()
+    return url
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -678,6 +734,8 @@ class Library(Gtk.ApplicationWindow):
         m = top("_Publish")
         add(m, "_Publish or Unpublish Selected Work", self.toggle_publish, Gdk.KEY_p)
         self.serve_item = add(m, "Start _Sharing on the Network", self.toggle_server, Gdk.KEY_h)
+        add(m, "Publish _Online and Get My Website Link", self.go_online, Gdk.KEY_o)
+        add(m, "Show My _Website Link", self.show_link, Gdk.KEY_l)
         add(m, "Re_build Website", self.rebuild, Gdk.KEY_b, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "Set Website _Folder...", self.set_folder)
         add(m, "Set My Author _Name and Library Title...", self.set_identity)
@@ -748,6 +806,7 @@ class Library(Gtk.ApplicationWindow):
             self.store.save(res)
             if res.get("published"):
                 build_site(self.store)
+                self.sync_online()
             self.refresh(res["id"])
             self.say("Saved %s" % res["title"])
 
@@ -759,9 +818,15 @@ class Library(Gtk.ApplicationWindow):
         self.store.save(w)
         n = build_site(self.store)
         self.refresh(w["id"])
+        self.sync_online()
         if w["published"]:
-            where = ("Readers on your network can open %s" % self.url() if self.server.running
-                     else "Start sharing from the Publish menu, or upload the website folder %s to any web host." % self.store.cfg["site_dir"])
+            if self.store.cfg.get("online_url"):
+                where = "It will be on your website in a minute or two: %s" % self.store.cfg["online_url"]
+            elif self.server.running:
+                where = "Readers on your network can open %s" % self.url()
+            else:
+                where = ("To get a link you can share with anyone, choose Publish Online "
+                         "from the Publish menu, or press Control O.")
             message(self, "%s is now published. The library has %d published works. %s" % (w["title"], n, where))
         else:
             message(self, "%s is no longer published." % w["title"])
@@ -771,6 +836,7 @@ class Library(Gtk.ApplicationWindow):
         if w and confirm(self, "Delete %s permanently?" % w["title"]):
             self.store.delete(w["id"])
             build_site(self.store)
+            self.sync_online()
             self.refresh()
             self.say("Deleted %s" % w["title"])
 
@@ -821,6 +887,80 @@ class Library(Gtk.ApplicationWindow):
                       "To share with the whole world, upload the website folder %s to a web host."
                 % (self.url(), self.store.cfg["site_dir"]))
 
+    def sync_online(self):
+        """Quietly update the online website after a change, once it has been set up."""
+        if self.store.cfg.get("online_url"):
+            self.go_online(quiet=True)
+
+    def go_online(self, quiet=False):
+        if getattr(self, "_uploading", False):
+            self._upload_again = True
+            return
+        self._uploading, self._upload_again = True, False
+        self.say("Uploading your website. Please wait.")
+
+        def work():
+            try:
+                url, err = publish_online(self.store), None
+            except Exception as e:
+                url, err = None, str(e)
+            GLib.idle_add(done, url, err)
+
+        def done(url, err):
+            self._uploading = False
+            if err:
+                self.say("Upload failed")
+                message(self, "Could not upload your website: %s" % err, Gtk.MessageType.ERROR)
+            elif quiet:
+                self.say("Website updated at %s" % url)
+            else:
+                self.say("Website is online")
+                self.show_link(first=True)
+            if self._upload_again:
+                self.go_online(quiet=True)
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_link(self, first=False):
+        url = self.store.cfg.get("online_url")
+        if not url:
+            message(self, "Your website is not online yet. Choose Publish Online from the Publish "
+                          "menu, or press Control O, to get a link you can share.")
+            return
+        dlg = Gtk.Dialog(title="My website link", transient_for=self, modal=True)
+        dlg.add_button("_Close", Gtk.ResponseType.CLOSE)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(10)
+        text = (("Your stories are online. " if first else "")
+                + "Anyone can read your published works at this link. "
+                "A new website can take a few minutes to start working.")
+        info = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=60)
+        box.add(info)
+        entry = Gtk.Entry(text=url, editable=False, hexpand=True)
+        set_name(entry, "Website link", text)
+        box.add(labelled("Website _link:", entry))
+        box.add(entry)
+        row = Gtk.Box(spacing=6)
+        copy_b = Gtk.Button.new_with_mnemonic("_Copy Link")
+        open_b = Gtk.Button.new_with_mnemonic("_Open in Web Browser")
+        row.pack_start(copy_b, False, False, 0)
+        row.pack_start(open_b, False, False, 0)
+        box.add(row)
+
+        def do_copy(b):
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(url, -1)
+            info.set_text("The link is copied. Paste it with Control V into an email or message.")
+            self.say("Link copied")
+
+        copy_b.connect("clicked", do_copy)
+        open_b.connect("clicked", lambda b: Gtk.show_uri_on_window(self, url, Gdk.CURRENT_TIME))
+        dlg.show_all()
+        entry.grab_focus()
+        dlg.run()
+        dlg.destroy()
+
     def set_folder(self):
         dlg = Gtk.FileChooserDialog(title="Choose website folder", transient_for=self,
                                     action=Gtk.FileChooserAction.SELECT_FOLDER)
@@ -865,6 +1005,8 @@ class Library(Gtk.ApplicationWindow):
                 "Enter on a work reads it. Control N new story, Control Shift N new poem, "
                 "Control K new novel. Control E edit, Control R read, Delete removes. "
                 "Control P publishes or unpublishes. Control H starts or stops network sharing. "
+                "Control O puts your website online and gives you a link to share. "
+                "Control L shows that link again. "
                 "Control B browses an online library. "
                 "In the reader: Alt A reads aloud, Alt S stops, Control plus and minus change "
                 "text size, Escape closes. Every button also has an underlined letter, use Alt plus that letter.")
