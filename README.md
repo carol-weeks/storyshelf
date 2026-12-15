@@ -5,6 +5,23 @@ read aloud and publish stories, poems and novels.
 
 Run: `nix-shell --run "python3 storyshelf.py"`  |  Install: `nix-build && ./result/bin/storyshelf`
 
+Signing in: each person signs in when Story Shelf opens, with their name and
+an optional PIN of at least 4 numbers. Each person sees and changes only their
+own works (they can read everyone's), and their works go on their own website.
+Works made before sign-in existed belong to the person whose name is on them.
+Ctrl+U switches person or signs out.
+
+Log: Ctrl+G (File > Sign-in, Publishing and Save Log) shows who signed in,
+saved, published and deleted, and when. Choose Sign-in log, Publishing log,
+Save progress or Everything, and one person or everyone. The log stays on
+this computer (activity.jsonl in ~/.local/share/storyshelf).
+
+Save progress: while you write, Story Shelf saves a copy every 30 seconds.
+If the computer stops before you press Save, it offers to bring your writing
+back the next time you sign in. The list of works shows when each was last
+saved. The websites show the date each work was published, and the whole
+library has a Recently published list.
+
 Publishing: Ctrl+P publishes a work and rebuilds an accessible website
 (index.html, one page per work, works.json) in the website folder.
 - Ctrl+H shares it on your network (port 8080).
