@@ -9,12 +9,19 @@ Publishing: Ctrl+P publishes a work and rebuilds an accessible website
 (index.html, one page per work, works.json) in the website folder.
 - Ctrl+H shares it on your network (port 8080).
 - Ctrl+O (Publish > Publish Online) puts the website on free GitHub Pages
-  and gives you a link to share with anyone, such as
-  https://carol-weeks.github.io/storyshelf-library/ . It uses the `gh`
-  login on this computer. After that, publishing, editing or deleting a
-  work updates the website by itself.
-- Ctrl+L (Publish > Show My Website Link) shows the link again, with
-  buttons to copy it or open it in a web browser.
+  and gives you links to share with anyone. It uses the `gh` login on this
+  computer.
+  - Every author gets their own website with their name in the link, for
+    example https://carol-weeks.github.io/carol-ann-weeks-stories/
+  - The whole library has its own link too, listing every author:
+    https://carol-weeks.github.io/storyshelf-library/
+  After that, publishing, editing or deleting a work updates the websites
+  by itself.
+- Ctrl+L (Publish > Show My Website Links) shows the links. Choose whose
+  link you want, then copy it or open it in a web browser.
+- The websites work for blind and sighted readers: headings, landmarks and a
+  skip link for screen readers, full keyboard use, and buttons to read aloud,
+  make the text bigger or smaller, and switch between light and dark colors.
 - Others can read it in the site, or in Story Shelf via
   Library > Browse an Online Library (Ctrl+B) using the site's address.
 
