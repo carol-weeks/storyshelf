@@ -8,9 +8,15 @@ Run: `nix-shell --run "python3 storyshelf.py"`  |  Install: `nix-build && ./resu
 Publishing: Ctrl+P publishes a work and rebuilds an accessible website
 (index.html, one page per work, works.json) in the website folder.
 - Ctrl+H shares it on your network (port 8080).
-- For everyone in the world, upload the folder to free static hosting
-  (e.g. GitHub Pages). Others can read it in the site, or in Story Shelf
-  via Library > Browse an Online Library (Ctrl+B) using the site's address.
+- Ctrl+O (Publish > Publish Online) puts the website on free GitHub Pages
+  and gives you a link to share with anyone, such as
+  https://carol-weeks.github.io/storyshelf-library/ . It uses the `gh`
+  login on this computer. After that, publishing, editing or deleting a
+  work updates the website by itself.
+- Ctrl+L (Publish > Show My Website Link) shows the link again, with
+  buttons to copy it or open it in a web browser.
+- Others can read it in the site, or in Story Shelf via
+  Library > Browse an Online Library (Ctrl+B) using the site's address.
 
 ## License
 
