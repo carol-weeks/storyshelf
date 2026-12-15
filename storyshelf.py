@@ -19,6 +19,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -713,6 +714,187 @@ class Reader(Gtk.Window):
 
 
 # ------------------------------------------------------------------ editor
+# ------------------------------------------------------------ spelling help
+_speller = None
+
+
+def speller():
+    """Spell Buddy's spelling engine and word store, loaded the first time they are needed."""
+    global _speller
+    if _speller is None:
+        import spell_buddy
+        store = spell_buddy.Store()
+        engine = spell_buddy.SpellEngine()
+        engine.personal = {w.lower() for w in store.personal}
+        _speller = (spell_buddy, engine, store)
+    return _speller
+
+
+class SpellCheck(Gtk.Dialog):
+    """Goes through a text one doubtful word at a time, using Spell Buddy.
+    Words you change are added to Spell Buddy's My Words so you can practise them."""
+
+    def __init__(self, parent, textview):
+        super().__init__(title="Check spelling", transient_for=parent, modal=True)
+        self.sb, self.engine, self.sbstore = speller()
+        self.tv, self.buf = textview, textview.get_buffer()
+        self.pos, self.word, self.changes, self.ignore, self.always = 0, None, 0, set(), {}
+        self.set_default_size(560, 460)
+        area = self.get_content_area()
+        area.set_spacing(6)
+        area.set_border_width(10)
+        self.head = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        self.spelled = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        self.context = Gtk.Label(xalign=0, wrap=True, selectable=True, max_width_chars=60)
+        for w in (self.head, self.spelled, self.context):
+            area.add(w)
+        self.model = Gtk.ListStore(str)
+        self.sugg = Gtk.TreeView(model=self.model, headers_visible=False)
+        self.sugg.append_column(Gtk.TreeViewColumn("Suggestion", Gtk.CellRendererText(), text=0))
+        self.sugg.get_selection().connect("changed", self.on_pick)
+        self.sugg.connect("row-activated", lambda *a: self.change())
+        set_name(self.sugg, "Suggestions", "Choose a word, then press Enter or Change.")
+        area.add(labelled("_Suggestions:", self.sugg))
+        sw = Gtk.ScrolledWindow(min_content_height=130)
+        sw.add(self.sugg)
+        area.pack_start(sw, True, True, 0)
+        self.entry = Gtk.Entry(hexpand=True, activates_default=False)
+        self.entry.connect("activate", lambda e: self.change())
+        set_name(self.entry, "Change to", "Type the right spelling yourself, or choose a suggestion.")
+        area.add(labelled("Change _to:", self.entry))
+        area.add(self.entry)
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        area.add(grid)
+        for i, (label, fn) in enumerate([("_Change", self.change), ("Change A_ll", lambda: self.change(True)),
+                                         ("_Ignore", self.skip), ("Ignore Al_ways", lambda: self.skip(True)),
+                                         ("_Add to My Dictionary", self.add_word),
+                                         ("_Hear Spelling", self.hear)]):
+            b = Gtk.Button.new_with_mnemonic(label)
+            b.connect("clicked", lambda b, f=fn: f())
+            grid.attach(b, i % 3, i // 3, 1, 1)
+        self.add_button("Sto_p Checking", Gtk.ResponseType.CLOSE)
+        self.info = ("Dictionary: %s." % self.engine.backend
+                     + (" Only common mistakes can be found, because no full dictionary was found."
+                        if self.engine.limited else ""))
+        area.show_all()
+        self.connect("destroy", lambda d: self.sb.app_voices.stop_all())
+        self.ok = self.next_word()
+
+    def text(self):
+        return self.buf.get_text(self.buf.get_start_iter(), self.buf.get_end_iter(), True)
+
+    def next_word(self):
+        text = self.text()
+        for m in self.sb.WORD_RE.finditer(text, self.pos):
+            w = m.group(0)
+            if self.sb.should_skip(text, m.start(), m.end()) or w.lower() in self.ignore \
+                    or self.engine.is_correct(w):
+                continue
+            if w.lower() in self.always:
+                self.replace(m.start(), m.end(), self.sb.match_case(w, self.always[w.lower()]))
+                continue
+            self.show(text, m.start(), m.end())
+            return True
+        return False
+
+    def show(self, text, start, end):
+        self.word, self.start, self.end = text[start:end], start, end
+        s, e = self.buf.get_iter_at_offset(start), self.buf.get_iter_at_offset(end)
+        self.buf.select_range(s, e)
+        self.tv.scroll_to_iter(s, 0.2, False, 0, 0)
+        a, b = max(0, text.rfind("\n", 0, start) + 1), text.find("\n", end)
+        line = text[a:b if b >= 0 else len(text)].strip()
+        if len(line) > 200:
+            i = line.find(self.word)
+            line = "..." + line[max(0, i - 90):i + len(self.word) + 90] + "..."
+        sugg = self.engine.suggestions(self.word)
+        self.head.set_text("This word may be spelled wrong: %s" % self.word)
+        self.spelled.set_text("It is spelled: %s." % self.sb.spell_out(self.word))
+        self.context.set_text("In: %s" % line)
+        self.model.clear()
+        for x in sugg:
+            self.model.append([x])
+        self.entry.set_text(sugg[0] if sugg else self.word)
+        desc = ("%s may be spelled wrong. Suggestions: %s." % (self.word, ", ".join(sugg))
+                if sugg else "%s may be spelled wrong. There are no suggestions." % self.word)
+        set_name(self.sugg, "Suggestions", desc)
+        if sugg:
+            self.sugg.set_cursor(Gtk.TreePath(0))
+            self.sugg.grab_focus()
+        else:
+            self.entry.grab_focus()
+
+    def on_pick(self, sel):
+        model, it = sel.get_selected()
+        if it:
+            self.entry.set_text(model[it][0])
+
+    def replace(self, start, end, new):
+        s, e = self.buf.get_iter_at_offset(start), self.buf.get_iter_at_offset(end)
+        self.buf.delete(s, e)
+        self.buf.insert(self.buf.get_iter_at_offset(start), new)
+        self.pos = start + len(new)
+        self.changes += 1
+
+    def change(self, everywhere=False):
+        new = self.entry.get_text().strip()
+        if not new or self.word is None:
+            return
+        if new != self.word:
+            text = self.text()
+            a, b = max(0, text.rfind("\n", 0, self.start) + 1), text.find("\n", self.end)
+            ctx = text[a:b if b >= 0 else len(text)].strip()
+            ctx = ctx[:self.start - a] + new + ctx[self.end - a:]
+            self.sbstore.record_miss(new, ctx if len(ctx) <= 160 else "")
+            if everywhere:
+                self.always[self.word.lower()] = new
+            self.replace(self.start, self.end, new)
+        else:
+            self.pos = self.end
+        self.advance()
+
+    def skip(self, always=False):
+        if always:
+            self.ignore.add(self.word.lower())
+        self.pos = self.end
+        self.advance()
+
+    def add_word(self):
+        w = self.word
+        if w.lower() not in {x.lower() for x in self.sbstore.personal}:
+            self.sbstore.personal.append(w)
+            self.sbstore.save()
+        self.engine.personal.add(w.lower())
+        self.skip()
+
+    def hear(self):
+        w = self.entry.get_text().strip() or self.word
+        self.sb.app_voices.start("%s. %s" % (w, self.sb.spell_out(w)))
+
+    def advance(self):
+        if not self.next_word():
+            self.finish()
+
+    def finish(self):
+        self.word = None
+        n = self.changes
+        message(self, "The spelling check is finished. %s The words you changed are in Spell Buddy's "
+                      "My Words, so you can practise them in Spell Buddy." %
+                ("No changes were made." if n == 0 else "%d change%s made." % (n, " was" if n == 1 else "s were")))
+        self.response(Gtk.ResponseType.CLOSE)
+
+
+def open_spell_buddy(parent):
+    """Open the full Spell Buddy app (Write, Practise, My Words, Settings) in its own window."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    own = os.path.join(here, "spell-buddy")  # installed next to storyshelf by default.nix
+    cmd = [own] if os.access(own, os.X_OK) else [sys.executable, os.path.join(here, "spell_buddy.py")]
+    try:
+        subprocess.Popen(cmd, start_new_session=True)
+    except OSError as e:
+        message(parent, "Could not open Spell Buddy: %s" % e, Gtk.MessageType.ERROR)
+
+
 def work_key(w):
     return json.dumps([w["title"].strip(), w.get("summary", "").strip(), w["kind"],
                        [[c["title"].strip(), c["text"]] for c in w["chapters"]]])
@@ -780,6 +962,15 @@ class Editor(Gtk.Dialog):
         sw = Gtk.ScrolledWindow()
         sw.add(self.tv)
         area.pack_start(sw, True, True, 0)
+        srow = Gtk.Box(spacing=6)
+        spell_b = Gtk.Button.new_with_mnemonic("Check Spe_lling (F7)")
+        spell_b.connect("clicked", lambda b: self.check_spelling())
+        buddy_b = Gtk.Button.new_with_mnemonic("Open Spell _Buddy")
+        buddy_b.connect("clicked", lambda b: open_spell_buddy(self))
+        srow.pack_start(spell_b, False, False, 0)
+        srow.pack_start(buddy_b, False, False, 0)
+        area.pack_start(srow, False, False, 0)
+        self.connect("key-press-event", self.on_key)
         self.save_l = Gtk.Label(xalign=0, wrap=True,
                                 label="Your writing is saved automatically every 30 seconds, "
                                       "so nothing is lost if the computer stops.")
@@ -793,6 +984,29 @@ class Editor(Gtk.Dialog):
         self.on_kind(self.kind_c)
         self.title_e.grab_focus()
         self.last_auto = work_key(self.snapshot())
+
+    def on_key(self, w, ev):
+        if ev.keyval == Gdk.KEY_F7:
+            self.check_spelling()
+            return True
+        return False
+
+    def check_spelling(self):
+        """Check the text being written (in a novel, the chapter you are on) with Spell Buddy."""
+        try:
+            dlg = SpellCheck(self, self.tv)
+        except Exception as e:
+            message(self, "Spell Buddy could not start: %s" % e, Gtk.MessageType.ERROR)
+            return
+        if not dlg.ok:
+            dlg.destroy()
+            message(self, "No spelling mistakes were found%s. %s" % (
+                " in this chapter" if self.kind_c.get_active_id() == "novel" else "", dlg.info))
+            self.tv.grab_focus()
+            return
+        dlg.run()
+        dlg.destroy()
+        self.tv.grab_focus()
 
     def snapshot(self):
         """The writing as it is now, without changing anything."""
@@ -1287,6 +1501,9 @@ class Library(Gtk.ApplicationWindow):
         add(m, "Set My Author _Name and Library Title...", self.set_identity)
         m = top("_Library")
         add(m, "_Browse an Online Library...", self.browse, Gdk.KEY_b)
+        m = top("_Tools")
+        add(m, "Open _Spell Buddy (spelling help and practice)", lambda: open_spell_buddy(self),
+            Gdk.KEY_s, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         m = top("_Help")
         add(m, "_Keyboard Help", self.help)
         return bar
@@ -1600,6 +1817,8 @@ class Library(Gtk.ApplicationWindow):
                 "Control K new novel. Control E edit, Control R read, Delete removes. "
                 "Control P publishes or unpublishes. Control H starts or stops network sharing. "
                 "Control O puts your website online and gives you a link to share. "
+                "While writing, F7 checks your spelling with Spell Buddy, one word at a time. "
+                "Control Shift S opens the full Spell Buddy app to practise spelling. "
                 "Control U switches person or signs out. Control G shows the sign-in, publishing "
                 "and save log. While you write, your work is saved automatically every 30 seconds. "
                 "Control L shows the website links again: each author's own link and the whole library. "
