@@ -5,6 +5,20 @@ read aloud and publish stories, poems and novels.
 
 Run: `nix-shell --run "python3 storyshelf.py"`  |  Install: `nix-build && ./result/bin/storyshelf`
 
+Spelling help (Spell Buddy is built in, in case you need it):
+- While writing, press F7 or the Check Spelling button. Story Shelf goes
+  through the text (in a novel, the chapter you are on) one doubtful word at
+  a time: it tells you the word, spells it out, shows the sentence and lists
+  suggestions. Change, Change All, Ignore, Ignore Always, Add to My
+  Dictionary, or Hear Spelling. Words you change go to Spell Buddy's My
+  Words, so you can practise them.
+- Tools > Open Spell Buddy (Ctrl+Shift+S, or Open Spell Buddy in the
+  writing window) opens the full Spell Buddy app: Write (fixes spelling as
+  you type), Practise, My Words and Settings. It shares its words and
+  dictionary with the separate Spell Buddy app.
+- `spell_buddy.py` is a copy from https://github.com/sona-groop/spell-buddy .
+  Copy it again when Spell Buddy changes.
+
 Signing in: each person signs in when Story Shelf opens, with their name and
 an optional PIN of at least 4 numbers. Each person sees and changes only their
 own works (they can read everyone's), and their works go on their own website.
