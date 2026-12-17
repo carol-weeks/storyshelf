@@ -25,6 +25,11 @@ own works (they can read everyone's), and their works go on their own website.
 Works made before sign-in existed belong to the person whose name is on them.
 Ctrl+U switches person or signs out.
 
+Author name: when you write a story, poem or novel, the Author box starts
+with the name of the person who is signed in. You can type any author name
+there, such as your full name or a pen name (Alt+A goes to the box). The work
+is published under that name, on that author's own website.
+
 Log: Ctrl+G (File > Sign-in, Publishing and Save Log) shows who signed in,
 saved, published and deleted, and when. Choose Sign-in log, Publishing log,
 Save progress or Everything, and one person or everyone. The log stays on

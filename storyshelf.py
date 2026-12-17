@@ -937,7 +937,7 @@ class Editor(Gtk.Dialog):
         grid = Gtk.Grid(column_spacing=8, row_spacing=6)
         area.pack_start(grid, False, False, 0)
         self.title_e = Gtk.Entry(text=work["title"], hexpand=True)
-        self.author_e = Gtk.Entry(text=work.get("author", ""), hexpand=True, editable=False)
+        self.author_e = Gtk.Entry(text=work.get("author", ""), hexpand=True)
         self.sum_e = Gtk.Entry(text=work.get("summary", ""), hexpand=True)
         self.kind_c = Gtk.ComboBoxText()
         for k, v in KINDS.items():
@@ -949,8 +949,9 @@ class Editor(Gtk.Dialog):
             grid.attach(labelled(txt, w), 0, r, 1, 1)
             grid.attach(w, 1, r, 1, 1)
             set_name(w, txt.replace("_", "").rstrip(":"))
-        set_name(self.author_e, "Author", "Works are published under the name of the person who is "
-                 "signed in, on that person's own website.")
+        set_name(self.author_e, "Author", "Type the author's name for this work, such as your own "
+                 "name or a pen name. It starts with the name of the person who is signed in. "
+                 "The work is published under this name, on that author's own website.")
 
         self.chapbox = Gtk.Box(spacing=6)
         area.pack_start(self.chapbox, False, False, 0)
@@ -1604,7 +1605,9 @@ class Library(Gtk.ApplicationWindow):
         dlg.destroy()
         self.store.drop_autosave(w["id"])
         if res:
-            res["owner"], res["author"] = self.person, self.name
+            # The signed-in person owns the work; the author name is what they typed.
+            res["owner"] = self.person
+            res["author"] = (res.get("author") or "").strip() or self.name
             new = not os.path.exists(self.store.path(res["id"]))
             self.store.save(res)
             self.store.log(self.name, "created" if new else "saved", res["title"])
