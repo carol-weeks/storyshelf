@@ -356,6 +356,20 @@ def author_slug(name):
     return s or "anonymous"
 
 
+def author_site_url(store, name):
+    """The link to an author's own website, with their name in it, like
+    https://carol-weeks.github.io/carol-ann-weeks-stories/. Returns (link, is_online).
+    Before the first upload the link is a guess based on the library link, or None."""
+    slug = author_slug(name)
+    info = store.cfg.get("author_sites", {}).get(slug)
+    if info:
+        return info["url"], True
+    lib = store.cfg.get("online_url") or ""
+    if lib:
+        return lib.rstrip("/").rsplit("/", 1)[0] + "/%s-stories/" % slug, False
+    return None, False
+
+
 def work_page(w, site_title, nav, author_link):
     t = html.escape(w["title"])
     name = html.escape(author_name(w))
@@ -551,6 +565,10 @@ def publish_online(store):
             name = author_name(w)
             slug = author_slug(name)
             sites[slug] = {"name": name, "url": base + slug + "-stories/"}
+    for p in store.people().values():
+        name = (p.get("name") or "").strip()
+        if name and author_slug(name) not in sites:
+            sites[author_slug(name)] = {"name": name, "url": base + author_slug(name) + "-stories/"}
     store.save_cfg()
     build_site(store)
     site = store.cfg["site_dir"]
@@ -1360,8 +1378,17 @@ class Library(Gtk.ApplicationWindow):
         self.add(box)
         box.pack_start(self.build_menu(), False, False, 0)
 
+        self.tabs = Gtk.Notebook(margin_start=8, margin_end=8)
+        set_name(self.tabs, "Story Shelf tabs",
+                 "Alt 1 shows My Works, Alt 2 shows My Profile and Website. Control Page Down moves to the next tab.")
+        box.pack_start(self.tabs, True, True, 0)
+        works_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6)
+        self.tabs.append_page(works_box, Gtk.Label(label="My Works"))
+        self.tabs.append_page(self.build_website_tab(), Gtk.Label(label="My Profile and Website"))
+        self.tabs.connect("switch-page", self.on_tab)
+
         row = Gtk.Box(spacing=6, margin_start=8, margin_end=8)
-        box.pack_start(row, False, False, 0)
+        works_box.pack_start(row, False, False, 0)
         self.filter_c = Gtk.ComboBoxText()
         for k, v in self.FILTERS:
             self.filter_c.append(k, v)
@@ -1384,10 +1411,10 @@ class Library(Gtk.ApplicationWindow):
         self.tree.connect("key-press-event", self.on_tree_key)
         sw = Gtk.ScrolledWindow(margin_start=8, margin_end=8)
         sw.add(self.tree)
-        box.pack_start(sw, True, True, 0)
+        works_box.pack_start(sw, True, True, 0)
 
-        bar = Gtk.Box(spacing=6, margin_start=8, margin_end=8)
-        box.pack_start(bar, False, False, 0)
+        bar = Gtk.Box(spacing=6, margin_start=8, margin_end=8, margin_bottom=6)
+        works_box.pack_start(bar, False, False, 0)
         for label, fn in [("New _Story", lambda b: self.new("story")),
                           ("New P_oem", lambda b: self.new("poem")),
                           ("New N_ovel", lambda b: self.new("novel")),
@@ -1495,10 +1522,14 @@ class Library(Gtk.ApplicationWindow):
         add(m, "_Publish or Unpublish Selected Work", self.toggle_publish, Gdk.KEY_p)
         self.serve_item = add(m, "Start _Sharing on the Network", self.toggle_server, Gdk.KEY_h)
         add(m, "Publish _Online and Get My Website Link", self.go_online, Gdk.KEY_o)
-        add(m, "Show My _Website Links", self.show_link, Gdk.KEY_l)
+        add(m, "Show My _Website Link", self.show_link, Gdk.KEY_l)
         add(m, "Re_build Website", self.rebuild, Gdk.KEY_b, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "Set Website _Folder...", self.set_folder)
         add(m, "Set My Author _Name and Library Title...", self.set_identity)
+        m = top("_View")
+        add(m, "My _Works Tab", lambda: self.show_tab(0), Gdk.KEY_1, Gdk.ModifierType.MOD1_MASK)
+        add(m, "My Profile and W_ebsite Tab (my website link)", lambda: self.show_tab(1), Gdk.KEY_2,
+            Gdk.ModifierType.MOD1_MASK)
         m = top("_Library")
         add(m, "_Browse an Online Library...", self.browse, Gdk.KEY_b)
         m = top("_Tools")
@@ -1518,6 +1549,7 @@ class Library(Gtk.ApplicationWindow):
         return False
 
     def refresh(self, select=None):
+        self.fill_website_tab()
         mode = self.filter_c.get_active_id() or "all"
         self.model.clear()
         row_to_select = None
@@ -1691,6 +1723,7 @@ class Library(Gtk.ApplicationWindow):
                 message(self, "Could not upload your website: %s" % err, Gtk.MessageType.ERROR)
             elif quiet:
                 self.store.log(self.name or "Story Shelf", "website uploaded")
+                self.fill_website_tab()
                 self.say("Website updated at %s" % url)
             else:
                 self.store.log(self.name or "Story Shelf", "website uploaded")
@@ -1711,66 +1744,164 @@ class Library(Gtk.ApplicationWindow):
             out.append(("%s's own website" % sites[slug]["name"], sites[slug]["url"]))
         return out
 
-    def show_link(self, first=False):
-        links = self.site_links()
-        if not links:
-            message(self, "Your website is not online yet. Choose Publish Online from the Publish "
-                          "menu, or press Control O, to get a link you can share.")
-            return
-        dlg = Gtk.Dialog(title="Website links", transient_for=self, modal=True)
-        dlg.add_button("_Close", Gtk.ResponseType.CLOSE)
-        box = dlg.get_content_area()
-        box.set_spacing(8)
-        box.set_border_width(10)
-        text = (("Your stories are online. " if first else "")
-                + "Every author has their own website with their name in the link, "
-                "and the whole library has one too. Choose whose link you want, then copy it. "
-                "A new website can take a few minutes to start working.")
-        info = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=60)
-        box.add(info)
-        combo = Gtk.ComboBoxText()
-        for i, (label, url) in enumerate(links):
-            combo.append(str(i), label)
-        set_name(combo, "Whose link")
-        box.add(labelled("_Whose link:", combo))
-        box.add(combo)
-        entry = Gtk.Entry(editable=False, hexpand=True)
-        set_name(entry, "Website link")
-        box.add(labelled("Website _link:", entry))
-        box.add(entry)
+    # the My Website tab
+    def build_website_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
+        self.site_head = Gtk.Label(xalign=0)
+        box.pack_start(self.site_head, False, False, 0)
+        self.site_info = Gtk.Label(xalign=0, wrap=True, max_width_chars=70, selectable=False)
+        box.pack_start(self.site_info, False, False, 0)
+
+        self.site_entry = Gtk.Entry(editable=False, hexpand=True)
+        set_name(self.site_entry, "My website link")
+        box.pack_start(labelled("My website _link:", self.site_entry), False, False, 0)
+        box.pack_start(self.site_entry, False, False, 0)
         row = Gtk.Box(spacing=6)
-        copy_b = Gtk.Button.new_with_mnemonic("_Copy Link")
-        open_b = Gtk.Button.new_with_mnemonic("_Open in Web Browser")
-        row.pack_start(copy_b, False, False, 0)
-        row.pack_start(open_b, False, False, 0)
-        box.add(row)
+        self.site_copy = Gtk.Button.new_with_mnemonic("_Copy My Link")
+        self.site_open = Gtk.Button.new_with_mnemonic("_Open My Website in Web Browser")
+        self.site_now = Gtk.Button.new_with_mnemonic("Put My Website Online _Now")
+        self.site_copy.connect("clicked", lambda b: self.copy_link(self.site_entry.get_text(), "your website"))
+        self.site_open.connect("clicked", lambda b: self.open_link(self.site_entry.get_text()))
+        self.site_now.set_no_show_all(True)
+        self.site_now.connect("clicked", lambda b: self.go_online())
+        for b in (self.site_copy, self.site_open, self.site_now):
+            row.pack_start(b, False, False, 0)
+        box.pack_start(row, False, False, 0)
 
-        def current():
-            return links[int(combo.get_active_id() or 0)]
+        self.site_model = Gtk.ListStore(str, str, str, str)
+        self.site_tree = Gtk.TreeView(model=self.site_model)
+        for i, t in enumerate(("Title", "Type", "Published", "Link"), 0):
+            col = Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i)
+            col.set_resizable(True)
+            self.site_tree.append_column(col)
+        set_name(self.site_tree, "My published works",
+                 "Your published stories, poems and novels on your website. Enter opens one in the "
+                 "web browser, Control C copies its link.")
+        self.site_tree.connect("row-activated", lambda t, path, c: self.open_link(self.site_model[path][3]))
+        self.site_tree.connect("key-press-event", self.on_site_key)
+        box.pack_start(labelled("My published wor_ks (Enter opens one, Control C copies its link):",
+                                self.site_tree), False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.site_tree)
+        box.pack_start(sw, True, True, 0)
 
-        def changed(c):
-            label, url = current()
-            entry.set_text(url)
-            entry.get_accessible().set_description("%s: %s" % (label, url))
+        self.other_combo = Gtk.ComboBoxText()
+        set_name(self.other_combo, "Other websites")
+        self.other_combo.connect("changed", self.on_other)
+        box.pack_start(labelled("Other _websites (the whole library and other authors):",
+                                self.other_combo), False, False, 0)
+        box.pack_start(self.other_combo, False, False, 0)
+        self.other_entry = Gtk.Entry(editable=False, hexpand=True)
+        set_name(self.other_entry, "Other website link")
+        box.pack_start(self.other_entry, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        cb = Gtk.Button.new_with_mnemonic("Cop_y This Link")
+        ob = Gtk.Button.new_with_mnemonic("Open _This Website")
+        cb.connect("clicked", lambda b: self.copy_link(self.other_entry.get_text(),
+                                                       self.other_combo.get_active_text() or "that website"))
+        ob.connect("clicked", lambda b: self.open_link(self.other_entry.get_text()))
+        row.pack_start(cb, False, False, 0)
+        row.pack_start(ob, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        self.other_links = []
+        return box
 
-        def do_copy(b):
-            label, url = current()
-            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(url, -1)
-            info.set_text("The link to %s is copied. Paste it with Control V into an email "
-                          "or message." % (label[0].lower() + label[1:] if label.startswith("The ") else label))
-            self.say("Link copied")
+    def fill_website_tab(self):
+        name = self.name
+        url, online = author_site_url(self.store, name) if name else (None, False)
+        mine = [w for w in self.store.all() if w.get("published") and self.person
+                and w.get("owner") == self.person]
+        self.site_head.set_markup("<big><b>%s</b></big>" % GLib.markup_escape_text(
+            "%s's profile and website" % name if name else "My profile and website"))
+        if not name:
+            text = "Sign in to see your own website link."
+        elif online:
+            text = ("This is your own website, with your name in the link. It shows the %d "
+                    "stories, poems and novels you have published. Copy the link and share it with "
+                    "anyone. When you publish, change or unpublish a work, your website updates by itself."
+                    % len(mine))
+        elif url:
+            text = ("Your own website will have this link, with your name in it. Choose Put My Website "
+                    "Online Now to start it. It can take a few minutes to work the first time.")
+        else:
+            text = ("Your website is not online yet. Choose Put My Website Online Now, or press "
+                    "Control O. You will then get your own link with your name in it, like "
+                    "https://your-github-name.github.io/%s-stories/" % author_slug(name))
+        self.site_info.set_text(text)
+        self.site_entry.set_text(url or "Not online yet")
+        self.site_entry.get_accessible().set_description(text)
+        self.site_copy.set_sensitive(bool(online))
+        self.site_open.set_sensitive(bool(online))
+        self.site_now.set_visible(bool(name) and not online)
 
-        combo.connect("changed", changed)
-        copy_b.connect("clicked", do_copy)
-        open_b.connect("clicked", lambda b: Gtk.show_uri_on_window(self, current()[1], Gdk.CURRENT_TIME))
-        mine = author_slug(self.store.cfg.get("author") or "")
-        pick = next((i for i, (lab, url) in enumerate(links)
-                     if url.rstrip("/").endswith("/%s-stories" % mine)), 0)
-        combo.set_active(pick)
-        dlg.show_all()
-        combo.grab_focus()
-        dlg.run()
-        dlg.destroy()
+        self.site_model.clear()
+        for w in sorted(mine, key=lambda w: w["title"].lower()):
+            # Each work lives on the website of the author named on it, with that name in the link.
+            wurl, wonline = author_site_url(self.store, author_name(w))
+            self.site_model.append([w["title"], KINDS.get(w["kind"], "Story"),
+                                    when(w["published_at"], False) if w.get("published_at") else "",
+                                    (wurl + "work-%s.html" % w["id"]) if wonline else "Not online yet"])
+        if not mine and name:
+            self.site_model.append(["You have not published anything yet", "", "",
+                                    "Select a work in My Works and press Control P"])
+
+        cfg = self.store.cfg
+        self.other_links = [("The whole library", cfg["online_url"])] if cfg.get("online_url") else []
+        sites = cfg.get("author_sites", {})
+        for slug in sorted(sites, key=lambda k: sites[k]["name"].lower()):
+            if slug != author_slug(name or ""):
+                self.other_links.append(("%s's website" % sites[slug]["name"], sites[slug]["url"]))
+        self.other_combo.remove_all()
+        for i, (label, link) in enumerate(self.other_links):
+            self.other_combo.append(str(i), label)
+        if self.other_links:
+            self.other_combo.set_active(0)
+        else:
+            self.other_entry.set_text("Not online yet")
+
+    def on_other(self, combo):
+        i = combo.get_active_id()
+        if i is not None:
+            label, link = self.other_links[int(i)]
+            self.other_entry.set_text(link)
+            self.other_entry.get_accessible().set_description("%s: %s" % (label, link))
+
+    def on_site_key(self, w, ev):
+        if ev.keyval in (Gdk.KEY_c, Gdk.KEY_C) and ev.state & Gdk.ModifierType.CONTROL_MASK:
+            model, it = self.site_tree.get_selection().get_selected()
+            if it and model[it][3].startswith("http"):
+                self.copy_link(model[it][3], model[it][0])
+            return True
+        return False
+
+    def copy_link(self, link, what):
+        if not link.startswith("http"):
+            self.say("There is no link to copy yet")
+            return
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(link, -1)
+        self.say("The link to %s is copied. Paste it with Control V into an email or message." % what)
+
+    def open_link(self, link):
+        if link.startswith("http"):
+            Gtk.show_uri_on_window(self, link, Gdk.CURRENT_TIME)
+        else:
+            self.say("That is not online yet")
+
+    def show_tab(self, n):
+        self.tabs.set_current_page(n)
+        (self.tree if n == 0 else self.site_entry).grab_focus()
+
+    def on_tab(self, nb, child, n):
+        if n == 1:
+            self.fill_website_tab()
+            self.say(self.site_info.get_text())
+
+    def show_link(self, first=False):
+        """Control L, and after the first upload: show the My Website tab."""
+        self.fill_website_tab()
+        self.show_tab(1)
+        if first:
+            self.say("Your website is online. " + self.site_info.get_text())
 
     def set_folder(self):
         dlg = Gtk.FileChooserDialog(title="Choose website folder", transient_for=self,
@@ -1821,7 +1952,8 @@ class Library(Gtk.ApplicationWindow):
                 "Control Shift S opens the full Spell Buddy app to practise spelling. "
                 "Control U switches person or signs out. Control G shows the sign-in, publishing "
                 "and save log. While you write, your work is saved automatically every 30 seconds. "
-                "Control L shows the website links again: each author's own link and the whole library. "
+                "Alt 2, or Control L, opens the My Profile and Website tab with your own website link, which has your "
+                "name in it, and a link to each of your published works. Alt 1 goes back to My Works. "
                 "Control B browses an online library. "
                 "In the reader: Alt A reads aloud, Alt S stops, Control plus and minus change "
                 "text size, Escape closes. Every button also has an underlined letter, use Alt plus that letter.")

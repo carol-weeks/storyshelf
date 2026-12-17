@@ -48,8 +48,13 @@ Publishing: Ctrl+P publishes a work and rebuilds an accessible website
     https://carol-weeks.github.io/storyshelf-library/
   After that, publishing, editing or deleting a work updates the websites
   by itself.
-- Ctrl+L (Publish > Show My Website Links) shows the links. Choose whose
-  link you want, then copy it or open it in a web browser.
+- The **My Profile and Website** tab (Alt+2, or Ctrl+L) is each person's
+  profile. It shows your own website link, with your name in it, and every
+  story, poem and novel you have published with the web link where it is
+  published. Press Enter on a work to open it in the web browser, or Ctrl+C
+  to copy its link. Copy My Link and Open My Website work on your own link.
+  Below that are the links to the whole library and the other authors.
+  Alt+1 goes back to the My Works tab.
 - The websites work for blind and sighted readers: headings, landmarks and a
   skip link for screen readers, full keyboard use, and buttons to read aloud,
   make the text bigger or smaller, and switch between light and dark colors.
