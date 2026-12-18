@@ -5,7 +5,7 @@ let
 in
 pkgs.python3Packages.buildPythonApplication {
   pname = "storyshelf";
-  version = "1.5.0";
+  version = "1.6.1";
   format = "other";
   src = ./.;
 
