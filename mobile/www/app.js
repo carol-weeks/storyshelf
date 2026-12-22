@@ -1,6 +1,6 @@
-// Story Shelf for Android: write, read and share stories, poems and novels. Copyright (C) 2026 carol. GNU AGPL v3 or later.
+// Story Shelf for Android: write, read and share stories, poems, novels and songs. Copyright (C) 2026 carol. GNU AGPL v3 or later.
 "use strict";
-const KINDS = { story: "Story", poem: "Poem", novel: "Novel" };
+const KINDS = { story: "Story", poem: "Poem", novel: "Novel", song: "Song" };
 const main = $("main");
 let works = store.get("works", []), cfg = Object.assign({ author: "", url: "" }, store.get("cfg", {}));
 let back = null, filter = "all", reading = false, autosave = null, size = 24;
@@ -14,7 +14,7 @@ function library() {
   screen("Story Shelf", null);
   for (const k in KINDS) main.append(button("New " + KINDS[k], () => edit({ id: newId(), title: "", kind: k, author: cfg.author, summary: "", chapters: [{ title: "", text: "" }], published: false })));
   main.append(button("Browse an online library", online));
-  const f = el("select", { onchange: () => { filter = f.value; list(); } }, ...[["all","All works"],["story","Stories"],["poem","Poems"],["novel","Novels"],["published","Published"],["draft","Drafts"]].map(([v, t]) => el("option", { value: v, textContent: t })));
+  const f = el("select", { onchange: () => { filter = f.value; list(); } }, ...[["all","All works"],["story","Stories"],["poem","Poems"],["novel","Novels"],["song","Songs"],["published","Published"],["draft","Drafts"]].map(([v, t]) => el("option", { value: v, textContent: t })));
   f.value = filter; const box = el("div"); main.append(el("h2", { textContent: "My works" }), field("Show", f), box);
   function list() {
     box.textContent = "";

@@ -23,6 +23,8 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -36,8 +38,11 @@ import app_voices  # noqa: E402
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 APP_ID = "org.nixos.StoryShelf"
-KINDS = {"story": "Story", "poem": "Poem", "novel": "Novel"}
-PLURAL = {"story": "Stories", "poem": "Poems", "novel": "Novels"}
+KINDS = {"story": "Story", "poem": "Poem", "novel": "Novel", "song": "Song"}
+PLURAL = {"story": "Stories", "poem": "Poems", "novel": "Novels", "song": "Songs"}
+SONG_HELP = ("Write your song here, one line of the song on each line. Put the name of each "
+             "part on its own line in square brackets, like [Verse 1] or [Chorus]. "
+             "The Add Verse and Add Chorus buttons do this for you.")
 
 
 # ----------------------------------------------------------------- helpers
@@ -105,7 +110,10 @@ class Store:
             pass
 
     def save_cfg(self):
-        with open(self.cfg_path, "w", encoding="utf-8") as f:
+        # Only this person can read it: it can hold the backup website's key.
+        fd = os.open(self.cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.chmod(self.cfg_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(self.cfg, f, indent=2)
 
     def path(self, wid):
@@ -329,7 +337,28 @@ def page(title, body, site_title, home="index.html", nav=(), description=""):
         f"<script>{JS}</script></body></html>")
 
 
+def song_html(text):
+    """A song: each [Verse] or [Chorus] line becomes a heading screen readers can jump to."""
+    out, lines = [], []
+
+    def flush():
+        if lines:
+            out.append("<div class=\"poem\">%s</div>" % html.escape("\n".join(lines).strip("\n")))
+            lines.clear()
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*\[(.+?)\]\s*", line)
+        if m:
+            flush()
+            out.append("<h3 class=\"song-part\">%s</h3>" % html.escape(m.group(1).strip()))
+        else:
+            lines.append(line)
+    flush()
+    return "".join(out)
+
+
 def text_html(kind, text):
+    if kind == "song":
+        return song_html(text)
     if kind == "poem":
         return f"<div class=\"poem\">{html.escape(text)}</div>"
     paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
@@ -469,7 +498,7 @@ def build_site(store):
             b.append("<h2>Share this page</h2><p>The link to these works is:</p>"
                      f"<p class=\"link-box\">{html.escape(own)}</p>")
         pages["index.html"] = page(st, "".join(b), st, nav=nav,
-                                   description="Stories, poems and novels by %s" % name)
+                                   description="Stories, poems, novels and songs by %s" % name)
         write_site(os.path.join(adir, slug), pages, works, st)
     for fn in os.listdir(adir):
         if fn not in authors:
@@ -505,7 +534,7 @@ def build_site(store):
         b.append("</ol></section>")
     b += works_list(pub, lambda w: link_of(author_slug(author_name(w))))
     with open(os.path.join(site, "index.html"), "w", encoding="utf-8") as f:
-        f.write(page(lt, "".join(b), lt, nav=nav, description="Stories, poems and novels"))
+        f.write(page(lt, "".join(b), lt, nav=nav, description="Stories, poems, novels and songs"))
     with open(os.path.join(site, "works.json"), "w", encoding="utf-8") as f:
         json.dump({"library": lt, "works": pub}, f, ensure_ascii=False, indent=1)
     return len(pub)
@@ -580,6 +609,90 @@ def publish_online(store):
                 os.path.join(store.root, "online-authors", slug), info["name"],
                 "Stories, poems and novels by %s, published with Story Shelf" % info["name"])
     return store.cfg["online_url"]
+
+
+# ------------------------------------------------- the backup website
+# A second copy of the whole library on Neocities (free), so the works can
+# still be read if GitHub Pages is down. It needs a Neocities account and
+# its API key (neocities.org, Settings, API). The key stays in config.json
+# on this computer.
+NEOCITIES = "https://neocities.org/api/"
+
+
+class _BackupStore:
+    """The same works, built as one site that links only to itself."""
+
+    def __init__(self, store, folder):
+        self._store = store
+        self.cfg = {k: v for k, v in store.cfg.items() if k not in ("online_url", "author_sites")}
+        self.cfg["site_dir"] = folder
+
+    def all(self):
+        return self._store.all()
+
+
+def _neocities(key, call, data=None, files=None):
+    """One Neocities API call. files: {path on the site: local file}."""
+    headers = {"Authorization": "Bearer " + key, "User-Agent": "StoryShelf"}
+    body = None
+    if files:
+        boundary = uuid.uuid4().hex
+        parts = []
+        for name, local in files.items():
+            with open(local, "rb") as f:
+                content = f.read()
+            parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+                          "Content-Type: application/octet-stream\r\n\r\n"
+                          % (boundary, name, os.path.basename(name))).encode() + content + b"\r\n")
+        body = b"".join(parts) + ("--%s--\r\n" % boundary).encode()
+        headers["Content-Type"] = "multipart/form-data; boundary=" + boundary
+    elif data is not None:
+        body = urllib.parse.urlencode(data, doseq=True).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(NEOCITIES + call, data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            answer = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            answer = json.load(e)
+        except ValueError:
+            raise RuntimeError("Neocities answered %s" % e.code)
+    except OSError as e:
+        raise RuntimeError("Could not reach Neocities: %s" % e)
+    if answer.get("result") != "success":
+        raise RuntimeError(answer.get("message") or "Neocities said no")
+    return answer
+
+
+def backup_check_key(key):
+    """Returns the backup website's link for this Neocities API key."""
+    name = _neocities(key, "info")["info"]["sitename"]
+    return "https://%s.neocities.org/" % name
+
+
+def publish_backup(store):
+    """Builds the whole library as one site and makes the Neocities site hold
+    exactly those files. Returns the backup website's link."""
+    b = store.cfg.get("backup") or {}
+    key = b.get("key")
+    if not key:
+        raise RuntimeError("The backup website is not set up yet.")
+    folder = os.path.join(store.root, "backup-site")
+    build_site(_BackupStore(store, folder))
+    local = {}
+    for top, _dirs, names in os.walk(folder):
+        for fn in names:
+            full = os.path.join(top, fn)
+            local[os.path.relpath(full, folder).replace(os.sep, "/")] = full
+    remote = [f["path"] for f in _neocities(key, "list")["files"] if not f.get("is_directory")]
+    items = sorted(local.items())
+    for i in range(0, len(items), 20):
+        _neocities(key, "upload", files=dict(items[i:i + 20]))
+    gone = [p for p in remote if p not in local and p != "index.html"]
+    if gone:
+        _neocities(key, "delete", data={"filenames[]": gone})
+    return b.get("url") or backup_check_key(key)
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -974,6 +1087,16 @@ class Editor(Gtk.Dialog):
         self.body_label = Gtk.Label.new_with_mnemonic("Te_xt:")
         self.body_label.set_xalign(0)
         area.pack_start(self.body_label, False, False, 0)
+        self.songbox = Gtk.Box(spacing=6)
+        verse_b = Gtk.Button.new_with_mnemonic("Add V_erse")
+        chorus_b = Gtk.Button.new_with_mnemonic("Add Ch_orus")
+        bridge_b = Gtk.Button.new_with_mnemonic("Add Bri_dge")
+        verse_b.connect("clicked", lambda b: self.add_part("Verse"))
+        chorus_b.connect("clicked", lambda b: self.add_part("Chorus"))
+        bridge_b.connect("clicked", lambda b: self.add_part("Bridge"))
+        for b in (verse_b, chorus_b, bridge_b):
+            self.songbox.pack_start(b, False, False, 0)
+        area.pack_start(self.songbox, False, False, 0)
         self.tv = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD, left_margin=8, right_margin=8,
                                accepts_tab=False)
         self.body_label.set_mnemonic_widget(self.tv)
@@ -995,6 +1118,7 @@ class Editor(Gtk.Dialog):
                                       "so nothing is lost if the computer stops.")
         area.pack_start(self.save_l, False, False, 0)
         area.show_all()
+        self.songbox.set_no_show_all(True)
         if store and pid:
             self.timer = GLib.timeout_add_seconds(30, self.autosave_tick)
             self.connect("destroy", lambda d: GLib.source_remove(self.timer))
@@ -1047,7 +1171,30 @@ class Editor(Gtk.Dialog):
         return True
 
     def on_kind(self, combo):
-        self.chapbox.set_visible(combo.get_active_id() == "novel")
+        kind = combo.get_active_id()
+        self.chapbox.set_visible(kind == "novel")
+        self.songbox.set_visible(kind == "song")
+        if kind == "song":
+            self.body_label.set_text_with_mnemonic("Ly_rics:")
+            set_name(self.tv, "Lyrics", SONG_HELP)
+        else:
+            self.body_label.set_text_with_mnemonic("Te_xt:")
+            set_name(self.tv, "Text", "Write your work here. Blank lines start new paragraphs.")
+
+    def add_part(self, part):
+        """Puts a [Verse 2], [Chorus] or [Bridge] line at the end of the lyrics."""
+        buf = self.tv.get_buffer()
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+        if part == "Verse":
+            n = len(re.findall(r"(?im)^\s*\[verse\b", text)) + 1
+            part = "Verse %d" % n
+        end = buf.get_end_iter()
+        lead = "" if not text.strip() else ("\n" if text.endswith("\n\n") else
+                                            "\n\n" if not text.endswith("\n") else "\n")
+        buf.insert(end, "%s[%s]\n" % (lead, part))
+        buf.place_cursor(buf.get_end_iter())
+        self.tv.grab_focus()
+        self.save_l.set_text("Added %s. Type its words, one line of the song on each line." % part)
 
     def refresh_combo(self):
         self.loading = True
@@ -1365,7 +1512,8 @@ class LogWindow(Gtk.Dialog):
 
 class Library(Gtk.ApplicationWindow):
     FILTERS = [("mine", "My works"), ("all", "Everyone's works"), ("story", "My stories"),
-               ("poem", "My poems"), ("novel", "My novels"), ("published", "My published works"),
+               ("poem", "My poems"), ("novel", "My novels"), ("song", "My songs"),
+               ("published", "My published works"),
                ("draft", "My drafts")]
 
     def __init__(self, app):
@@ -1381,11 +1529,13 @@ class Library(Gtk.ApplicationWindow):
 
         self.tabs = Gtk.Notebook(margin_start=8, margin_end=8)
         set_name(self.tabs, "Story Shelf tabs",
-                 "Alt 1 shows My Works, Alt 2 shows My Profile and Website. Control Page Down moves to the next tab.")
+                 "Alt 1 shows My Works, Alt 2 shows My Profile and Website, Alt 3 shows My Songs. "
+                 "Control Page Down moves to the next tab.")
         box.pack_start(self.tabs, True, True, 0)
         works_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6)
         self.tabs.append_page(works_box, Gtk.Label(label="My Works"))
         self.tabs.append_page(self.build_website_tab(), Gtk.Label(label="My Profile and Website"))
+        self.tabs.append_page(self.build_songs_tab(), Gtk.Label(label="My Songs"))
         self.tabs.connect("switch-page", self.on_tab)
 
         row = Gtk.Box(spacing=6, margin_start=8, margin_end=8)
@@ -1419,6 +1569,7 @@ class Library(Gtk.ApplicationWindow):
         for label, fn in [("New _Story", lambda b: self.new("story")),
                           ("New P_oem", lambda b: self.new("poem")),
                           ("New N_ovel", lambda b: self.new("novel")),
+                          ("New Son_g", lambda b: self.new("song")),
                           ("_Read", lambda b: self.read()),
                           ("_Edit", lambda b: self.edit()),
                           ("_Publish or Unpublish", lambda b: self.toggle_publish()),
@@ -1512,6 +1663,8 @@ class Library(Gtk.ApplicationWindow):
         add(m, "New _Story", lambda: self.new("story"), Gdk.KEY_n)
         add(m, "New _Poem", lambda: self.new("poem"), Gdk.KEY_n, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "New _Novel", lambda: self.new("novel"), Gdk.KEY_k)
+        add(m, "New Son_g", lambda: self.new("song"), Gdk.KEY_m,
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "_Read", self.read, Gdk.KEY_r)
         add(m, "_Edit", self.edit, Gdk.KEY_e)
         add(m, "_Delete", self.delete)
@@ -1524,12 +1677,16 @@ class Library(Gtk.ApplicationWindow):
         self.serve_item = add(m, "Start _Sharing on the Network", self.toggle_server, Gdk.KEY_h)
         add(m, "Publish _Online and Get My Website Link", self.go_online, Gdk.KEY_o)
         add(m, "Show My _Website Link", self.show_link, Gdk.KEY_l)
+        add(m, "Set Up the Bac_kup Website...", self.setup_backup)
+        add(m, "Update the Backup Website _Now", lambda: self.go_backup())
         add(m, "Re_build Website", self.rebuild, Gdk.KEY_b, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "Set Website _Folder...", self.set_folder)
         add(m, "Set My Author _Name and Library Title...", self.set_identity)
         m = top("_View")
         add(m, "My _Works Tab", lambda: self.show_tab(0), Gdk.KEY_1, Gdk.ModifierType.MOD1_MASK)
         add(m, "My Profile and W_ebsite Tab (my website link)", lambda: self.show_tab(1), Gdk.KEY_2,
+            Gdk.ModifierType.MOD1_MASK)
+        add(m, "My _Songs Tab (write and publish songs)", lambda: self.show_tab(2), Gdk.KEY_3,
             Gdk.ModifierType.MOD1_MASK)
         m = top("_Library")
         add(m, "_Browse an Online Library...", self.browse, Gdk.KEY_b)
@@ -1551,6 +1708,7 @@ class Library(Gtk.ApplicationWindow):
 
     def refresh(self, select=None):
         self.fill_website_tab()
+        self.fill_songs_tab(select)
         mode = self.filter_c.get_active_id() or "all"
         self.model.clear()
         row_to_select = None
@@ -1577,7 +1735,8 @@ class Library(Gtk.ApplicationWindow):
         self.say("%d works shown" % len(self.model))
 
     def selected(self):
-        model, it = self.tree.get_selection().get_selected()
+        tree = self.song_tree if self.tabs.get_current_page() == 2 else self.tree
+        model, it = tree.get_selection().get_selected()
         if not it:
             message(self, "There is nothing selected. Create a work first or choose one from the list.")
             return None
@@ -1704,6 +1863,100 @@ class Library(Gtk.ApplicationWindow):
         """Quietly update the online website after a change, once it has been set up."""
         if self.store.cfg.get("online_url"):
             self.go_online(quiet=True)
+        if (self.store.cfg.get("backup") or {}).get("key"):
+            self.go_backup(quiet=True)
+
+    # the backup website
+    def setup_backup(self):
+        dlg = Gtk.Dialog(title="Set up the backup website", transient_for=self, modal=True)
+        dlg.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("_Save and Upload", Gtk.ResponseType.ACCEPT)
+        dlg.set_default_response(Gtk.ResponseType.ACCEPT)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(12)
+        steps = Gtk.Label(xalign=0, wrap=True, max_width_chars=70, selectable=True, label=(
+            "The backup website is a second copy of your whole library, on Neocities. "
+            "If your main website on GitHub stops working, readers can still find your "
+            "works there. It is free.\n\n"
+            "1. Choose Open Neocities, and make a free account. The name you choose is "
+            "in the link, like https://your-name.neocities.org/\n"
+            "2. On Neocities, open Settings, then the API tab, and copy your API key.\n"
+            "3. Paste the key below, and choose Save and Upload.\n\n"
+            "The key stays on this computer. After this, the backup website updates by "
+            "itself whenever you publish, change or unpublish a work."))
+        box.add(steps)
+        ob = Gtk.Button.new_with_mnemonic("_Open Neocities in the Web Browser")
+        ob.connect("clicked", lambda b: Gtk.show_uri_on_window(dlg, "https://neocities.org/",
+                                                                Gdk.CURRENT_TIME))
+        box.add(ob)
+        key = Gtk.Entry(visibility=False, activates_default=True, hexpand=True,
+                        text=(self.store.cfg.get("backup") or {}).get("key", ""))
+        set_name(key, "Neocities API key")
+        box.add(labelled("Neocities API _key:", key))
+        box.add(key)
+        show = Gtk.CheckButton.new_with_mnemonic("Sho_w the key")
+        show.connect("toggled", lambda b: key.set_visibility(b.get_active()))
+        box.add(show)
+        dlg.show_all()
+        key.grab_focus()
+        while dlg.run() == Gtk.ResponseType.ACCEPT:
+            k = key.get_text().strip()
+            if not k:
+                message(dlg, "Paste your Neocities API key first.")
+                continue
+            try:
+                url = backup_check_key(k)
+            except Exception as e:
+                message(dlg, "That key did not work: %s" % e, Gtk.MessageType.ERROR)
+                continue
+            self.store.cfg["backup"] = {"service": "neocities", "key": k, "url": url}
+            self.store.save_cfg()
+            self.store.log(self.name or "Story Shelf", "backup website set up", url)
+            dlg.destroy()
+            self.go_backup()
+            return
+        dlg.destroy()
+
+    def go_backup(self, quiet=False):
+        if not (self.store.cfg.get("backup") or {}).get("key"):
+            self.setup_backup()
+            return
+        if getattr(self, "_backing_up", False):
+            self._backup_again = True
+            return
+        self._backing_up, self._backup_again = True, False
+        if not quiet:
+            self.say("Uploading the backup website. Please wait.")
+
+        def work():
+            try:
+                url, err = publish_backup(self.store), None
+            except Exception as e:
+                url, err = None, str(e)
+            GLib.idle_add(done, url, err)
+
+        def done(url, err):
+            self._backing_up = False
+            if err:
+                self.say("The backup website did not update")
+                if not quiet:
+                    message(self, "Could not update the backup website: %s" % err,
+                            Gtk.MessageType.ERROR)
+            else:
+                self.store.cfg["backup"]["updated"] = int(time.time())
+                self.store.save_cfg()
+                self.store.log(self.name or "Story Shelf", "backup website uploaded")
+                self.fill_website_tab()
+                self.say("The backup website is up to date at %s" % url)
+                if not quiet:
+                    message(self, "The backup website is up to date. Its link is %s . "
+                                  "It is also on the My Profile and Website tab (Alt 2)." % url)
+            if self._backup_again:
+                self.go_backup(quiet=True)
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
 
     def go_online(self, quiet=False):
         if getattr(self, "_uploading", False):
@@ -1746,6 +1999,66 @@ class Library(Gtk.ApplicationWindow):
         for slug in sorted(sites, key=lambda k: sites[k]["name"].lower()):
             out.append(("%s's own website" % sites[slug]["name"], sites[slug]["url"]))
         return out
+
+    # the My Songs tab
+    def build_songs_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+        self.songs_info = Gtk.Label(xalign=0, wrap=True, max_width_chars=80)
+        box.pack_start(self.songs_info, False, False, 0)
+        # id, title, author, status, published on, last saved
+        self.song_model = Gtk.ListStore(str, str, str, str, str, str)
+        self.song_tree = Gtk.TreeView(model=self.song_model)
+        for i, t in enumerate(("Title", "Songwriter", "Status", "Published", "Last saved"), 1):
+            col = Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i)
+            col.set_resizable(True)
+            self.song_tree.append_column(col)
+        self.song_tree.set_search_column(1)
+        set_name(self.song_tree, "My songs",
+                 "Your songs. Enter reads one, Delete removes it.")
+        self.song_tree.connect("row-activated", lambda *a: self.read())
+        self.song_tree.connect("key-press-event", self.on_tree_key)
+        box.pack_start(labelled("My song_s (Enter reads a song):", self.song_tree), False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.song_tree)
+        box.pack_start(sw, True, True, 0)
+        bar = Gtk.Box(spacing=6)
+        for label, fn in [("_New Song", lambda b: self.new("song")),
+                          ("_Read Song", lambda b: self.read()),
+                          ("_Edit Song", lambda b: self.edit()),
+                          ("_Publish or Unpublish Song", lambda b: self.toggle_publish()),
+                          ("_Delete Song", lambda b: self.delete())]:
+            b = Gtk.Button.new_with_mnemonic(label)
+            b.connect("clicked", fn)
+            bar.pack_start(b, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        return box
+
+    def fill_songs_tab(self, select=None):
+        self.song_model.clear()
+        songs = [w for w in self.store.all() if w["kind"] == "song" and self.person
+                 and w.get("owner") == self.person]
+        pick = None
+        for w in sorted(songs, key=lambda w: w["title"].lower()):
+            it = self.song_model.append([
+                w["id"], w["title"] or "Untitled song", w.get("author") or "Anonymous",
+                "Published" if w.get("published") else "Draft",
+                when(w["published_at"], False) if w.get("published") and w.get("published_at") else "",
+                when(w["updated"]) if w.get("updated") else ""])
+            if w["id"] == select:
+                pick = it
+        pick = pick or self.song_model.get_iter_first()
+        if pick:
+            self.song_tree.get_selection().select_iter(pick)
+            self.song_tree.set_cursor(self.song_model.get_path(pick))
+        n, pub = len(songs), sum(1 for w in songs if w.get("published"))
+        if n:
+            self.songs_info.set_text(
+                "You have %d song%s, %d published. Write a song with New Song (Alt N). Publish "
+                "puts it on your website, in its own Songs section." % (n, "" if n == 1 else "s", pub))
+        else:
+            self.songs_info.set_text(
+                "You have no songs yet. Choose New Song (Alt N) to write one. Name each part, "
+                "like [Verse 1] or [Chorus], and publish it to put it on your website.")
 
     # the My Website tab
     def build_website_tab(self):
@@ -1806,6 +2119,25 @@ class Library(Gtk.ApplicationWindow):
         row.pack_start(cb, False, False, 0)
         row.pack_start(ob, False, False, 0)
         box.pack_start(row, False, False, 0)
+
+        self.backup_entry = Gtk.Entry(editable=False, hexpand=True)
+        set_name(self.backup_entry, "Backup website link")
+        box.pack_start(labelled("_Backup website link (a second copy of the whole library):",
+                                self.backup_entry), False, False, 0)
+        box.pack_start(self.backup_entry, False, False, 0)
+        row = Gtk.Box(spacing=6)
+        self.backup_copy = Gtk.Button.new_with_mnemonic("Copy B_ackup Link")
+        self.backup_open = Gtk.Button.new_with_mnemonic("Op_en Backup Website")
+        self.backup_setup = Gtk.Button.new_with_mnemonic("Set _Up Backup Website")
+        self.backup_now = Gtk.Button.new_with_mnemonic("Up_date Backup Now")
+        self.backup_copy.connect("clicked", lambda b: self.copy_link(self.backup_entry.get_text(),
+                                                                     "the backup website"))
+        self.backup_open.connect("clicked", lambda b: self.open_link(self.backup_entry.get_text()))
+        self.backup_setup.connect("clicked", lambda b: self.setup_backup())
+        self.backup_now.connect("clicked", lambda b: self.go_backup())
+        for b in (self.backup_copy, self.backup_open, self.backup_setup, self.backup_now):
+            row.pack_start(b, False, False, 0)
+        box.pack_start(row, False, False, 0)
         self.other_links = []
         return box
 
@@ -1854,6 +2186,22 @@ class Library(Gtk.ApplicationWindow):
         for slug in sorted(sites, key=lambda k: sites[k]["name"].lower()):
             if slug != author_slug(name or ""):
                 self.other_links.append(("%s's website" % sites[slug]["name"], sites[slug]["url"]))
+        b = cfg.get("backup") or {}
+        if b.get("url"):
+            self.backup_entry.set_text(b["url"])
+            desc = ("The backup website, a second copy of the whole library on Neocities. "
+                    "It updates by itself when you publish." +
+                    (" Last updated %s." % when(b["updated"]) if b.get("updated") else ""))
+        else:
+            self.backup_entry.set_text("Not set up yet")
+            desc = ("No backup website yet. Choose Set Up Backup Website to put a second copy "
+                    "of the whole library on Neocities, for free.")
+        self.backup_entry.get_accessible().set_description(desc)
+        self.backup_copy.set_sensitive(bool(b.get("url")))
+        self.backup_open.set_sensitive(bool(b.get("url")))
+        self.backup_now.set_sensitive(bool(b.get("key")))
+        if b.get("url"):
+            self.other_links.append(("The backup website (Neocities)", b["url"]))
         self.other_combo.remove_all()
         for i, (label, link) in enumerate(self.other_links):
             self.other_combo.append(str(i), label)
@@ -1892,9 +2240,12 @@ class Library(Gtk.ApplicationWindow):
 
     def show_tab(self, n):
         self.tabs.set_current_page(n)
-        (self.tree if n == 0 else self.site_entry).grab_focus()
+        (self.tree, self.site_entry, self.song_tree)[n].grab_focus()
 
     def on_tab(self, nb, child, n):
+        if n == 2:
+            self.fill_songs_tab()
+            self.say(self.songs_info.get_text())
         if n == 1:
             self.fill_website_tab()
             self.say(self.site_info.get_text())
@@ -1948,7 +2299,7 @@ class Library(Gtk.ApplicationWindow):
         message(self,
                 "Story Shelf keyboard help.\n"
                 "Enter on a work reads it. Control N new story, Control Shift N new poem, "
-                "Control K new novel. Control E edit, Control R read, Delete removes. "
+                "Control K new novel, Control Shift M new song. Control E edit, Control R read, Delete removes. "
                 "Control P publishes or unpublishes. Control H starts or stops network sharing. "
                 "Control O puts your website online and gives you a link to share. "
                 "While writing, F7 checks your spelling with Spell Buddy, one word at a time. "
@@ -1957,7 +2308,12 @@ class Library(Gtk.ApplicationWindow):
                 "and save log. While you write, your work is saved automatically every 30 seconds. "
                 "Alt 2, or Control L, opens the My Profile and Website tab with your own website link, which has your "
                 "name in it, and a link to each of your published works. Alt 1 goes back to My Works. "
+                "Alt 3 opens the My Songs tab, where you write, publish and read your songs. "
+                "In a song, Add Verse, Add Chorus and Add Bridge name each part of the song. "
                 "Control B browses an online library. "
+                "Publish, Set Up the Backup Website puts a second copy of the whole library on "
+                "Neocities, so readers can still find your works if the main website is down. "
+                "Its link is on the My Profile and Website tab. "
                 "In the reader: Alt A reads aloud, Alt S stops, Control plus and minus change "
                 "text size, Escape closes. Every button also has an underlined letter, use Alt plus that letter.")
 

@@ -1,9 +1,17 @@
 # Story Shelf
 
 Accessible (screen reader and keyboard friendly) GTK3 app for NixOS to write,
-read aloud and publish stories, poems and novels.
+read aloud and publish stories, poems, novels and songs.
 
 Run: `nix-shell --run "python3 storyshelf.py"`  |  Install: `nix-build && ./result/bin/storyshelf`
+
+Songs: the **My Songs** tab (Alt+3) is where you write, read and publish
+your songs. New Song (Alt+N on that tab, or Ctrl+Shift+M anywhere) opens the
+writing window with a Lyrics box. Put one line of the song on each line, and
+name each part on its own line in square brackets, like [Verse 1] or
+[Chorus]. The Add Verse, Add Chorus and Add Bridge buttons do this for you.
+Published songs get their own Songs section on the websites, and each part
+of a song is a heading, so screen reader users can jump from verse to chorus.
 
 Spelling help (Spell Buddy is built in, in case you need it):
 - While writing, press F7 or the Check Spelling button. Story Shelf goes
@@ -60,6 +68,14 @@ Publishing: Ctrl+P publishes a work and rebuilds an accessible website
   to copy its link. Copy My Link and Open My Website work on your own link.
   Below that are the links to the whole library and the other authors.
   Alt+1 goes back to the My Works tab.
+- The backup website (Publish > Set Up the Backup Website) puts a second
+  copy of the whole library on Neocities, for free, so readers can still
+  find the works if GitHub Pages is down. Make a free account at
+  neocities.org, copy the API key from Settings, API, and paste it into
+  Story Shelf. The key stays on this computer, in config.json, readable only
+  by you. After that the backup updates by itself whenever you publish,
+  change or unpublish a work, and its link is on the My Profile and Website
+  tab, under Backup website link, and in the Other websites list.
 - The websites work for blind and sighted readers: headings, landmarks and a
   skip link for screen readers, full keyboard use, and buttons to read aloud,
   make the text bigger or smaller, and switch between light and dark colors.
