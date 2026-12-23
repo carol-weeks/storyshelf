@@ -385,6 +385,23 @@ def author_slug(name):
     return s or "anonymous"
 
 
+# Where each person's published works go. Each person chooses for themselves.
+SITE_CHOICES = [("both", "Both websites, the main one and the backup"),
+                ("main", "The main website only (GitHub)"),
+                ("backup", "The backup website only (Neocities)")]
+
+
+def person_sites(cfg, pid):
+    """Which websites this person's works go to: "main", "backup" or "both"."""
+    c = ((cfg.get("people") or {}).get(pid) or {}).get("sites")
+    return c if c in ("main", "backup", "both") else "both"
+
+
+def goes_to(cfg, w, where):
+    """True when this work belongs on the "main" or the "backup" website."""
+    return person_sites(cfg, w.get("owner")) in (where, "both")
+
+
 def author_site_url(store, name):
     """The link to an author's own website, with their name in it, like
     https://carol-weeks.github.io/carol-ann-weeks-stories/. Returns (link, is_online).
@@ -461,7 +478,8 @@ def build_site(store):
     in its authors/<name> folder. Online, each author's site gets its own link."""
     site = store.cfg["site_dir"]
     os.makedirs(site, exist_ok=True)
-    pub = [w for w in store.all() if w.get("published")]
+    where = getattr(store, "where", "main")
+    pub = [w for w in store.all() if w.get("published") and goes_to(store.cfg, w, where)]
     lt = store.cfg["library_title"]
     lib_url = store.cfg.get("online_url") or ""
     known = store.cfg.setdefault("author_sites", {})
@@ -494,6 +512,10 @@ def build_site(store):
             b += works_list(works)
         else:
             b.append("<p>No works are published here right now. Please come back later.</p>")
+            bk = (store.cfg.get("backup") or {}).get("url")
+            if where == "main" and bk:
+                b.append("<p>Some writers publish only on the backup website: "
+                         f"<a href=\"{html.escape(bk)}\">{html.escape(bk)}</a></p>")
         if own:
             b.append("<h2>Share this page</h2><p>The link to these works is:</p>"
                      f"<p class=\"link-box\">{html.escape(own)}</p>")
@@ -590,13 +612,13 @@ def publish_online(store):
     store.cfg["online_url"] = base + repo + "/"
     sites = store.cfg.setdefault("author_sites", {})
     for w in store.all():
-        if w.get("published"):
+        if w.get("published") and goes_to(store.cfg, w, "main"):
             name = author_name(w)
             slug = author_slug(name)
             sites[slug] = {"name": name, "url": base + slug + "-stories/"}
-    for p in store.people().values():
+    for pid, p in store.people().items():
         name = (p.get("name") or "").strip()
-        if name and author_slug(name) not in sites:
+        if name and person_sites(store.cfg, pid) != "backup" and author_slug(name) not in sites:
             sites[author_slug(name)] = {"name": name, "url": base + author_slug(name) + "-stories/"}
     store.save_cfg()
     build_site(store)
@@ -620,7 +642,9 @@ NEOCITIES = "https://neocities.org/api/"
 
 
 class _BackupStore:
-    """The same works, built as one site that links only to itself."""
+    """The same works, built as one site that links only to itself. It holds only
+    the works of people who chose the backup website or both websites."""
+    where = "backup"
 
     def __init__(self, store, folder):
         self._store = store
@@ -1677,6 +1701,7 @@ class Library(Gtk.ApplicationWindow):
         self.serve_item = add(m, "Start _Sharing on the Network", self.toggle_server, Gdk.KEY_h)
         add(m, "Publish _Online and Get My Website Link", self.go_online, Gdk.KEY_o)
         add(m, "Show My _Website Link", self.show_link, Gdk.KEY_l)
+        add(m, "_Choose Where My Works Go (main, backup or both websites)...", self.choose_sites)
         add(m, "Set Up the Bac_kup Website...", self.setup_backup)
         add(m, "Update the Backup Website _Now", lambda: self.go_backup())
         add(m, "Re_build Website", self.rebuild, Gdk.KEY_b, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
@@ -1785,14 +1810,24 @@ class Library(Gtk.ApplicationWindow):
             w["published_at"] = int(time.time())
         self.store.save(w, touch=False)
         self.store.log(self.name, "published" if w["published"] else "unpublished", w["title"])
-        n = build_site(self.store)
+        build_site(self.store)
+        n = sum(1 for x in self.store.all() if x.get("published"))
         self.refresh(w["id"])
         self.sync_online()
         if w["published"]:
             own = self.store.cfg.get("author_sites", {}).get(author_slug(author_name(w)))
-            if self.store.cfg.get("online_url"):
-                where = ("It will be online in a minute or two at %s"
-                         % (own["url"] if own else self.store.cfg["online_url"]))
+            choice = person_sites(self.store.cfg, w.get("owner"))
+            bk = (self.store.cfg.get("backup") or {}).get("url")
+            links = []
+            if choice != "backup" and self.store.cfg.get("online_url"):
+                links.append(own["url"] if own else self.store.cfg["online_url"])
+            if choice != "main" and bk:
+                links.append(bk + "authors/%s/" % author_slug(author_name(w)))
+            if links:
+                where = "It will be online in a minute or two at %s" % " and ".join(links)
+            elif choice == "backup":
+                where = ("You chose the backup website only. Choose Set Up the Backup Website "
+                         "from the Publish menu to put it online.")
             elif self.server.running:
                 where = "Readers on your network can open %s" % self.url()
             else:
@@ -1991,6 +2026,40 @@ class Library(Gtk.ApplicationWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    # which website each person's works go to
+    def choose_sites(self):
+        if not self.person:
+            message(self, "Sign in first, then choose where your works go.")
+            return
+        self.show_tab(1)
+        self.sites_combo.grab_focus()
+        self.say("Publish my works on: %s. Use the arrow keys to choose."
+                 % self.sites_combo.get_active_text())
+
+    def on_sites_changed(self, combo):
+        choice = combo.get_active_id()
+        if self._filling_sites or not self.person or not choice:
+            return
+        p = self.store.people()[self.person]
+        if person_sites(self.store.cfg, self.person) == choice:
+            return
+        p["sites"] = choice
+        self.store.save_cfg()
+        label = dict(SITE_CHOICES)[choice]
+        self.store.log(self.name, "chose where works go: " + label)
+        build_site(self.store)
+        self.sync_online()
+        self.fill_website_tab()
+        backup_ready = bool((self.store.cfg.get("backup") or {}).get("key"))
+        main_ready = bool(self.store.cfg.get("online_url"))
+        note = ""
+        if choice in ("backup", "both") and not backup_ready:
+            note += (" The backup website is not set up yet. Choose Set Up Backup Website "
+                     "to start it.")
+        if choice in ("main", "both") and not main_ready:
+            note += " The main website is not online yet. Choose Put My Website Online Now to start it."
+        self.say("Your works now go to: %s.%s" % (label, note))
+
     def site_links(self):
         """(label, link) for the whole library and for each author's own website."""
         cfg = self.store.cfg
@@ -2068,6 +2137,17 @@ class Library(Gtk.ApplicationWindow):
         self.site_info = Gtk.Label(xalign=0, wrap=True, max_width_chars=70, selectable=False)
         box.pack_start(self.site_info, False, False, 0)
 
+        self.sites_combo = Gtk.ComboBoxText()
+        for key, label in SITE_CHOICES:
+            self.sites_combo.append(key, label)
+        set_name(self.sites_combo, "Publish my works on",
+                 "Choose which website your published works go to: the main website, "
+                 "the backup website, or both.")
+        self._filling_sites = False
+        self.sites_combo.connect("changed", self.on_sites_changed)
+        box.pack_start(labelled("Publish my wo_rks on:", self.sites_combo), False, False, 0)
+        box.pack_start(self.sites_combo, False, False, 0)
+
         self.site_entry = Gtk.Entry(editable=False, hexpand=True)
         set_name(self.site_entry, "My website link")
         box.pack_start(labelled("My website _link:", self.site_entry), False, False, 0)
@@ -2079,7 +2159,8 @@ class Library(Gtk.ApplicationWindow):
         self.site_copy.connect("clicked", lambda b: self.copy_link(self.site_entry.get_text(), "your website"))
         self.site_open.connect("clicked", lambda b: self.open_link(self.site_entry.get_text()))
         self.site_now.set_no_show_all(True)
-        self.site_now.connect("clicked", lambda b: self.go_online())
+        self.site_now.connect("clicked", lambda b: self.go_backup() if self.person and person_sites(
+            self.store.cfg, self.person) == "backup" else self.go_online())
         for b in (self.site_copy, self.site_open, self.site_now):
             row.pack_start(b, False, False, 0)
         box.pack_start(row, False, False, 0)
@@ -2144,6 +2225,15 @@ class Library(Gtk.ApplicationWindow):
     def fill_website_tab(self):
         name = self.name
         url, online = author_site_url(self.store, name) if name else (None, False)
+        choice = person_sites(self.store.cfg, self.person) if self.person else "both"
+        bk = (self.store.cfg.get("backup") or {}).get("url") or ""
+        bk_mine = (bk + "authors/%s/" % author_slug(name)) if bk and name else ""
+        if choice == "backup":
+            url, online = bk_mine or None, bool(bk_mine)
+        self._filling_sites = True
+        self.sites_combo.set_active_id(choice)
+        self._filling_sites = False
+        self.sites_combo.set_sensitive(bool(self.person))
         mine = [w for w in self.store.all() if w.get("published") and self.person
                 and w.get("owner") == self.person]
         self.site_head.set_markup("<big><b>%s</b></big>" % GLib.markup_escape_text(
@@ -2152,9 +2242,18 @@ class Library(Gtk.ApplicationWindow):
             text = "Sign in to see your own website link."
         elif online:
             text = ("This is your own website, with your name in the link. It shows the %d "
-                    "stories, poems and novels you have published. Copy the link and share it with "
+                    "stories, poems, novels and songs you have published. Copy the link and share it with "
                     "anyone. When you publish, change or unpublish a work, your website updates by itself."
                     % len(mine))
+            if choice == "backup":
+                text += " You chose the backup website only, so your works are not on the main website."
+            elif choice == "both" and bk_mine:
+                text += " Your works are on the backup website too, at %s" % bk_mine
+            else:
+                text += " You chose the main website only, so your works are not on the backup website."
+        elif choice == "backup":
+            text = ("You chose the backup website only. It is not set up yet. Choose Set Up Backup "
+                    "Website below to start it.")
         elif url:
             text = ("Your own website will have this link, with your name in it. Choose Put My Website "
                     "Online Now to start it. It can take a few minutes to work the first time.")
@@ -2173,6 +2272,9 @@ class Library(Gtk.ApplicationWindow):
         for w in sorted(mine, key=lambda w: w["title"].lower()):
             # Each work lives on the website of the author named on it, with that name in the link.
             wurl, wonline = author_site_url(self.store, author_name(w))
+            if choice == "backup":
+                wurl = (bk + "authors/%s/" % author_slug(author_name(w))) if bk else None
+                wonline = bool(wurl)
             self.site_model.append([w["title"], KINDS.get(w["kind"], "Story"),
                                     when(w["published_at"], False) if w.get("published_at") else "",
                                     (wurl + "work-%s.html" % w["id"]) if wonline else "Not online yet"])
@@ -2314,6 +2416,9 @@ class Library(Gtk.ApplicationWindow):
                 "Publish, Set Up the Backup Website puts a second copy of the whole library on "
                 "Neocities, so readers can still find your works if the main website is down. "
                 "Its link is on the My Profile and Website tab. "
+                "Each person chooses where their own works go: the main website, the backup "
+                "website, or both. Use Publish, Choose Where My Works Go, or Alt R on the My "
+                "Profile and Website tab. "
                 "In the reader: Alt A reads aloud, Alt S stops, Control plus and minus change "
                 "text size, Escape closes. Every button also has an underlined letter, use Alt plus that letter.")
 

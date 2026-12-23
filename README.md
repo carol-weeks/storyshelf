@@ -76,6 +76,11 @@ Publishing: Ctrl+P publishes a work and rebuilds an accessible website
   by you. After that the backup updates by itself whenever you publish,
   change or unpublish a work, and its link is on the My Profile and Website
   tab, under Backup website link, and in the Other websites list.
+- Each person chooses where their own published works go: the main website
+  (GitHub), the backup website (Neocities), or both. Both is the start
+  setting. Choose it with Publish > Choose Where My Works Go, or Alt+R on
+  the My Profile and Website tab. Works move to the chosen website the next
+  time the websites update, and leave the other one.
 - The websites work for blind and sighted readers: headings, landmarks and a
   skip link for screen readers, full keyboard use, and buttons to read aloud,
   make the text bigger or smaller, and switch between light and dark colors.
