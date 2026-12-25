@@ -69,15 +69,22 @@ Publishing: Ctrl+P publishes a work and rebuilds an accessible website
   Below that are the links to the whole library and the other authors.
   Alt+1 goes back to the My Works tab.
 - The backup website (Publish > Set Up the Backup Website) puts a second
-  copy of the whole library on Neocities, for free, so readers can still
-  find the works if GitHub Pages is down. Make a free account at
-  neocities.org, copy the API key from Settings, API, and paste it into
-  Story Shelf. The key stays on this computer, in config.json, readable only
-  by you. After that the backup updates by itself whenever you publish,
-  change or unpublish a work, and its link is on the My Profile and Website
-  tab, under Backup website link, and in the Other websites list.
+  copy of the whole library on Netlify, for free, so readers can still
+  find the works if GitHub Pages is down. Netlify was chosen because making
+  the account is blind friendly: choose Sign up with GitHub, then
+  Authorize. There is no picture puzzle (CAPTCHA), and you use the GitHub
+  account you already have for the main website. The setup window has a
+  button for each step: Make a Netlify Account, and Get My Netlify Key
+  (New access token, no expiration, Generate token, copy it). Paste the
+  key, choose the website name (the link is name.netlify.app), and choose
+  Save and Upload. Story Shelf makes the website for you. The key stays on
+  this computer, in config.json, readable only by you. After that the
+  backup updates by itself whenever you publish, change or unpublish a
+  work, and its link is on the My Profile and Website tab, under Backup
+  website link, and in the Other websites list. A backup set up earlier on
+  Neocities keeps working until you set up the new one.
 - Each person chooses where their own published works go: the main website
-  (GitHub), the backup website (Neocities), or both. Both is the start
+  (GitHub), the backup website (Netlify), or both. Both is the start
   setting. Choose it with Publish > Choose Where My Works Go, or Alt+R on
   the My Profile and Website tab. Works move to the chosen website the next
   time the websites update, and leave the other one.

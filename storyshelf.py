@@ -388,7 +388,7 @@ def author_slug(name):
 # Where each person's published works go. Each person chooses for themselves.
 SITE_CHOICES = [("both", "Both websites, the main one and the backup"),
                 ("main", "The main website only (GitHub)"),
-                ("backup", "The backup website only (Neocities)")]
+                ("backup", "The backup website only (Netlify)")]
 
 
 def person_sites(cfg, pid):
@@ -634,11 +634,17 @@ def publish_online(store):
 
 
 # ------------------------------------------------- the backup website
-# A second copy of the whole library on Neocities (free), so the works can
-# still be read if GitHub Pages is down. It needs a Neocities account and
-# its API key (neocities.org, Settings, API). The key stays in config.json
-# on this computer.
+# A second copy of the whole library on Netlify (free), so the works can
+# still be read if GitHub Pages is down. Netlify was chosen because making
+# the account is blind friendly: "Sign up with GitHub" is one button, with no
+# picture puzzle (CAPTCHA), and every Story Shelf writer already has GitHub
+# for the main website. Story Shelf makes the Netlify site itself, so the
+# person only pastes one key. The key stays in config.json on this computer.
+# Backups set up earlier on Neocities keep working ("service": "neocities").
 NEOCITIES = "https://neocities.org/api/"
+NETLIFY = "https://api.netlify.com/api/v1/"
+NETLIFY_SIGNUP = "https://app.netlify.com/signup"
+NETLIFY_TOKENS = "https://app.netlify.com/user/applications#personal-access-tokens"
 
 
 class _BackupStore:
@@ -695,6 +701,77 @@ def backup_check_key(key):
     return "https://%s.neocities.org/" % name
 
 
+class NetlifyError(RuntimeError):
+    def __init__(self, text, code=None):
+        super().__init__(text)
+        self.code = code
+
+
+def _netlify(token, call, method="GET", data=None, body=None, kind=None):
+    """One Netlify API call. data is sent as JSON, body as raw bytes of kind."""
+    headers = {"Authorization": "Bearer " + token, "User-Agent": "StoryShelf"}
+    if data is not None:
+        body, kind = json.dumps(data).encode(), "application/json"
+    if kind:
+        headers["Content-Type"] = kind
+    req = urllib.request.Request(NETLIFY + call, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.load(e)
+            msg = msg.get("message") or msg.get("errors") or msg
+        except ValueError:
+            msg = ""
+        if e.code == 401:
+            raise NetlifyError("Netlify did not accept the key. Check that you copied all of it.", 401)
+        raise NetlifyError("Netlify answered %s %s" % (e.code, msg), e.code)
+    except OSError as e:
+        raise NetlifyError("Could not reach Netlify: %s" % e)
+    return json.loads(raw) if raw.strip() else {}
+
+
+def netlify_name_ok(name):
+    """Netlify site names: small letters, numbers and dashes, 3 to 63 long."""
+    return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])", name or ""))
+
+
+def netlify_setup(token, name):
+    """Checks the key, then finds this person's site with that name, or makes it.
+    Returns the "backup" settings to save."""
+    _netlify(token, "user")
+    site = None
+    try:
+        site = _netlify(token, "sites/%s.netlify.app" % name)
+    except NetlifyError as e:
+        if e.code not in (403, 404):
+            raise
+    if not site or not site.get("id"):
+        try:
+            site = _netlify(token, "sites", "POST", {"name": name})
+        except NetlifyError as e:
+            if e.code == 422:
+                raise NetlifyError("Someone else already has the name %s on Netlify. "
+                                   "Type a different website name." % name, 422)
+            raise
+    url = site.get("ssl_url") or site.get("url") or "https://%s.netlify.app" % name
+    return {"service": "netlify", "key": token, "site_id": site["id"],
+            "name": site.get("name") or name, "url": url.rstrip("/") + "/"}
+
+
+def _zip_folder(folder):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for top, _dirs, names in os.walk(folder):
+            for fn in sorted(names):
+                full = os.path.join(top, fn)
+                z.write(full, os.path.relpath(full, folder).replace(os.sep, "/"))
+    return buf.getvalue()
+
+
 def publish_backup(store):
     """Builds the whole library as one site and makes the Neocities site hold
     exactly those files. Returns the backup website's link."""
@@ -703,7 +780,13 @@ def publish_backup(store):
     if not key:
         raise RuntimeError("The backup website is not set up yet.")
     folder = os.path.join(store.root, "backup-site")
+    shutil.rmtree(folder, ignore_errors=True)
     build_site(_BackupStore(store, folder))
+    if b.get("service") == "netlify":
+        # One upload holds the whole site, so works that left are gone too.
+        _netlify(key, "sites/%s/deploys" % b["site_id"], "POST",
+                 body=_zip_folder(folder), kind="application/zip")
+        return b["url"]
     local = {}
     for top, _dirs, names in os.walk(folder):
         for fn in names:
@@ -1903,6 +1986,7 @@ class Library(Gtk.ApplicationWindow):
 
     # the backup website
     def setup_backup(self):
+        old = self.store.cfg.get("backup") or {}
         dlg = Gtk.Dialog(title="Set up the backup website", transient_for=self, modal=True)
         dlg.add_button("_Cancel", Gtk.ResponseType.CANCEL)
         dlg.add_button("_Save and Upload", Gtk.ResponseType.ACCEPT)
@@ -1911,43 +1995,81 @@ class Library(Gtk.ApplicationWindow):
         box.set_spacing(8)
         box.set_border_width(12)
         steps = Gtk.Label(xalign=0, wrap=True, max_width_chars=70, selectable=True, label=(
-            "The backup website is a second copy of your whole library, on Neocities. "
+            "The backup website is a second copy of your whole library, on Netlify. "
             "If your main website on GitHub stops working, readers can still find your "
             "works there. It is free.\n\n"
-            "1. Choose Open Neocities, and make a free account. The name you choose is "
-            "in the link, like https://your-name.neocities.org/\n"
-            "2. On Neocities, open Settings, then the API tab, and copy your API key.\n"
-            "3. Paste the key below, and choose Save and Upload.\n\n"
-            "The key stays on this computer. After this, the backup website updates by "
-            "itself whenever you publish, change or unpublish a work."))
+            "Netlify was chosen because making the account works well with a screen reader. "
+            "There is no picture puzzle. You sign up with the GitHub account you already have.\n\n"
+            "1. Choose Make a Netlify Account. On the web page, choose Sign up with GitHub, "
+            "then Authorize. If Netlify asks a few questions about you, answer them and go on. "
+            "Already have an account? Skip this step.\n"
+            "2. Choose Get My Netlify Key. On that page, choose New access token. Type "
+            "Story Shelf as the description, set the expiration to No expiration, and "
+            "choose Generate token. Copy the token that appears.\n"
+            "3. Paste the key below. Change the website name if you like. "
+            "Then choose Save and Upload.\n\n"
+            "Story Shelf makes the website for you. The key stays on this computer. After "
+            "this, the backup website updates by itself whenever you publish, change or "
+            "unpublish a work."))
         box.add(steps)
-        ob = Gtk.Button.new_with_mnemonic("_Open Neocities in the Web Browser")
-        ob.connect("clicked", lambda b: Gtk.show_uri_on_window(dlg, "https://neocities.org/",
-                                                                Gdk.CURRENT_TIME))
-        box.add(ob)
+        for mnemonic, link in (("_Make a Netlify Account (opens the web browser)", NETLIFY_SIGNUP),
+                               ("_Get My Netlify Key (opens the web browser)", NETLIFY_TOKENS)):
+            ob = Gtk.Button.new_with_mnemonic(mnemonic)
+            ob.connect("clicked", lambda b, u=link: Gtk.show_uri_on_window(dlg, u, Gdk.CURRENT_TIME))
+            box.add(ob)
         key = Gtk.Entry(visibility=False, activates_default=True, hexpand=True,
-                        text=(self.store.cfg.get("backup") or {}).get("key", ""))
-        set_name(key, "Neocities API key")
-        box.add(labelled("Neocities API _key:", key))
+                        text=old.get("key", "") if old.get("service") == "netlify" else "")
+        set_name(key, "Netlify key")
+        key.get_accessible().set_description("Paste the personal access token from Netlify here.")
+        box.add(labelled("Netlify _key:", key))
         box.add(key)
         show = Gtk.CheckButton.new_with_mnemonic("Sho_w the key")
         show.connect("toggled", lambda b: key.set_visibility(b.get_active()))
         box.add(show)
+        start_name = old.get("name") if old.get("service") == "netlify" else ""
+        if not start_name:
+            start_name = (author_slug(self.store.cfg.get("library_title") or "story shelf")[:40]
+                          .strip("-") + "-backup")
+        site = Gtk.Entry(activates_default=True, hexpand=True, text=start_name)
+        set_name(site, "Website name")
+        site.get_accessible().set_description(
+            "The name in the link. Small letters, numbers and dashes only.")
+        box.add(labelled("Website _name (the link will be name.netlify.app):", site))
+        box.add(site)
+        link = Gtk.Label(xalign=0, selectable=True)
+
+        def show_link(*_):
+            n = site.get_text().strip().lower()
+            link.set_text("Your backup link will be: https://%s.netlify.app/" % n if netlify_name_ok(n)
+                          else "Use 3 to 63 small letters, numbers and dashes, not starting "
+                               "or ending with a dash.")
+        site.connect("changed", show_link)
+        show_link()
+        box.add(link)
         dlg.show_all()
         key.grab_focus()
         while dlg.run() == Gtk.ResponseType.ACCEPT:
             k = key.get_text().strip()
+            n = site.get_text().strip().lower()
             if not k:
-                message(dlg, "Paste your Neocities API key first.")
+                message(dlg, "Paste your Netlify key first. Choose Get My Netlify Key to make one.")
+                key.grab_focus()
                 continue
+            if not netlify_name_ok(n):
+                message(dlg, "The website name can have only small letters, numbers and dashes, "
+                             "3 to 63 of them, and cannot start or end with a dash.")
+                site.grab_focus()
+                continue
+            self.say("Checking the key with Netlify. Please wait.")
             try:
-                url = backup_check_key(k)
+                b = netlify_setup(k, n)
             except Exception as e:
-                message(dlg, "That key did not work: %s" % e, Gtk.MessageType.ERROR)
+                message(dlg, "That did not work: %s" % e, Gtk.MessageType.ERROR)
+                (site if getattr(e, "code", None) == 422 else key).grab_focus()
                 continue
-            self.store.cfg["backup"] = {"service": "neocities", "key": k, "url": url}
+            self.store.cfg["backup"] = b
             self.store.save_cfg()
-            self.store.log(self.name or "Story Shelf", "backup website set up", url)
+            self.store.log(self.name or "Story Shelf", "backup website set up", b["url"])
             dlg.destroy()
             self.go_backup()
             return
@@ -2291,19 +2413,20 @@ class Library(Gtk.ApplicationWindow):
         b = cfg.get("backup") or {}
         if b.get("url"):
             self.backup_entry.set_text(b["url"])
-            desc = ("The backup website, a second copy of the whole library on Neocities. "
+            desc = ("The backup website, a second copy of the whole library on %s. "
+                    % ("Neocities" if b.get("service") == "neocities" else "Netlify") +
                     "It updates by itself when you publish." +
                     (" Last updated %s." % when(b["updated"]) if b.get("updated") else ""))
         else:
             self.backup_entry.set_text("Not set up yet")
             desc = ("No backup website yet. Choose Set Up Backup Website to put a second copy "
-                    "of the whole library on Neocities, for free.")
+                    "of the whole library on Netlify, for free.")
         self.backup_entry.get_accessible().set_description(desc)
         self.backup_copy.set_sensitive(bool(b.get("url")))
         self.backup_open.set_sensitive(bool(b.get("url")))
         self.backup_now.set_sensitive(bool(b.get("key")))
         if b.get("url"):
-            self.other_links.append(("The backup website (Neocities)", b["url"]))
+            self.other_links.append(("The backup website", b["url"]))
         self.other_combo.remove_all()
         for i, (label, link) in enumerate(self.other_links):
             self.other_combo.append(str(i), label)
@@ -2414,7 +2537,8 @@ class Library(Gtk.ApplicationWindow):
                 "In a song, Add Verse, Add Chorus and Add Bridge name each part of the song. "
                 "Control B browses an online library. "
                 "Publish, Set Up the Backup Website puts a second copy of the whole library on "
-                "Neocities, so readers can still find your works if the main website is down. "
+                "Netlify, so readers can still find your works if the main website is down. "
+                "You make the Netlify account with your GitHub account, with no picture puzzle. "
                 "Its link is on the My Profile and Website tab. "
                 "Each person chooses where their own works go: the main website, the backup "
                 "website, or both. Use Publish, Choose Where My Works Go, or Alt R on the My "
