@@ -1134,18 +1134,18 @@ def open_spell_buddy(parent):
 
 
 def open_typing(parent, wid=None):
-    """Open Training for Writers with Sona, with one work ready to hear, answer and type."""
+    """Open Training For Writers, with one work ready to hear, answer and type."""
     name = "training-for-writers-with-sona"
     prog = shutil.which(name) or shutil.which(name, path=os.path.expanduser("~/.nix-profile/bin"))
     if not prog:
-        message(parent, "Training for Writers with Sona is not installed on this computer. "
+        message(parent, "Training For Writers is not installed on this computer. "
                         "It is a talking typing teacher that can read your works to you, ask questions "
                         "about them, and let you practice typing them.")
         return
     try:
         subprocess.Popen([prog] + (["--work", wid] if wid else []), start_new_session=True)
     except OSError as e:
-        message(parent, "Could not open Training for Writers with Sona: %s" % e, Gtk.MessageType.ERROR)
+        message(parent, "Could not open Training For Writers: %s" % e, Gtk.MessageType.ERROR)
 
 
 def work_key(w):
@@ -1816,7 +1816,7 @@ class Library(Gtk.ApplicationWindow):
         m = top("_Tools")
         add(m, "Open _Spell Buddy (spelling help and practice)", lambda: open_spell_buddy(self),
             Gdk.KEY_s, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
-        add(m, "_Practice in Training for Writers (hear, answer and type the selected work)",
+        add(m, "_Practice in Training For Writers (hear, answer and type the selected work)",
             self.practice, Gdk.KEY_t)
         m = top("_Help")
         add(m, "_Keyboard Help", self.help)
@@ -2551,7 +2551,7 @@ class Library(Gtk.ApplicationWindow):
                 "Control O puts your website online and gives you a link to share. "
                 "While writing, F7 checks your spelling with Spell Buddy, one word at a time. "
                 "Control Shift S opens the full Spell Buddy app to practise spelling. "
-                "Control T opens the selected work in Training for Writers with Sona, where you can hear it, "
+                "Control T opens the selected work in Training For Writers, where you can hear it, "
                 "answer questions about it and practice typing it. "
                 "Control U switches person or signs out. Control G shows the sign-in, publishing "
                 "and save log. While you write, your work is saved automatically every 30 seconds. "

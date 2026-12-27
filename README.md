@@ -27,8 +27,8 @@ Spelling help (Spell Buddy is built in, in case you need it):
 - `spell_buddy.py` is a copy from https://github.com/sona-groop/spell-buddy .
   Copy it again when Spell Buddy changes.
 
-Typing practice: Tools > Practice in Training for Writers (Ctrl+T) opens the
-selected work in Training for Writers with Sona, if that program is
+Typing practice: Tools > Practice in Training For Writers (Ctrl+T) opens the
+selected work in Training For Writers, if that program is
 installed. There you can hear it, answer questions about it and practice
 typing it. That program only reads the works; it never changes them.
 
