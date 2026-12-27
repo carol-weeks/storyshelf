@@ -27,6 +27,14 @@ Spelling help (Spell Buddy is built in, in case you need it):
 - `spell_buddy.py` is a copy from https://github.com/sona-groop/spell-buddy .
   Copy it again when Spell Buddy changes.
 
+Training For Writers: the **Training For Writers** tab (Alt+4) is a guide for
+writers. It has 15 steps: the keyboard, spelling, six kinds of sentences,
+little stories, short stories, poems, songs, novels, practice with your own
+works, and writing something new. Each step has a short guide to read (Tab from
+the list) and shows how much you have finished. Enter opens the talking lessons
+of that step in the Training For Writers program, signed in with your name.
+Story Shelf only reads that program's progress; it never changes it.
+
 Typing practice: Tools > Practice in Training For Writers (Ctrl+T) opens the
 selected work in Training For Writers, if that program is
 installed. There you can hear it, answer questions about it and practice

@@ -1133,19 +1133,116 @@ def open_spell_buddy(parent):
         message(parent, "Could not open Spell Buddy: %s" % e, Gtk.MessageType.ERROR)
 
 
-def open_typing(parent, wid=None):
-    """Open Training For Writers, with one work ready to hear, answer and type."""
+def open_typing(parent, wid=None, page=None, person=""):
+    """Open Training For Writers at one work, or at one step of the guide, for the person who is signed in."""
     name = "training-for-writers-with-sona"
     prog = shutil.which(name) or shutil.which(name, path=os.path.expanduser("~/.nix-profile/bin"))
     if not prog:
         message(parent, "Training For Writers is not installed on this computer. "
-                        "It is a talking typing teacher that can read your works to you, ask questions "
-                        "about them, and let you practice typing them.")
-        return
+                        "It is the training guide of Story Shelf: talking lessons in typing, spelling "
+                        "and writing. You can still read the short guide for each step here.")
+        return False
     try:
-        subprocess.Popen([prog] + (["--work", wid] if wid else []), start_new_session=True)
+        subprocess.Popen([prog] + (["--work", wid] if wid else []) + (["--open", page] if page else [])
+                         + (["--learner", person] if person else []), start_new_session=True)
+        return True
     except OSError as e:
         message(parent, "Could not open Training For Writers: %s" % e, Gtk.MessageType.ERROR)
+        return False
+
+
+# The training guide: step, what Training For Writers calls it, how many lessons
+# there are, the start of its lines in the progress file, and the guide itself.
+GUIDE = [
+    ("Learn the keyboard", "keyboard", 100, "quiz.keyboard.",
+     "When your fingers know the keys, your mind is free for the story. Learn two keys at a time. "
+     "Keep your first fingers on F and J, where you can feel the small bumps. "
+     "Be right first. Speed comes later by itself."),
+    ("Spell with confidence", "spelling", 100, "quiz.spelling.",
+     "Readers trust a writer whose words are spelled well. There are 1000 words here, from short and "
+     "easy to very hard. When you write in Story Shelf, F7 checks your spelling."),
+    ("Write simple sentences", "simple", 150, "quiz.simple.",
+     "A simple sentence has one complete thought: The dog slept. It is the strongest tool that a writer has. "
+     "Use one when something important happens."),
+    ("Join thoughts: compound sentences", "compound", 150, "quiz.compound.",
+     "A compound sentence joins two complete thoughts, often with a comma and a word like and, but, or so: "
+     "The dog slept, but the cat did not. It shows that two things belong together."),
+    ("Add detail: complex sentences", "complex", 150, "quiz.complex.",
+     "A complex sentence adds a part that cannot stand alone: When the rain stopped, the dog woke up. "
+     "Use one to tell when, why, or how something happened."),
+    ("Longer sentences: compound-complex", "compcomplex", 150, "quiz.compcomplex.",
+     "These sentences do both jobs at once. They are good for busy scenes. Do not use too many in a row. "
+     "Mix long and short sentences, and your writing will have a nice rhythm."),
+    ("Ask, command and exclaim", "purpose", 150, "quiz.purpose.",
+     "Questions make a reader wonder. Commands sound strong. Exclamation points are like salt: a little is "
+     "good, and a lot is too much."),
+    ("Let people talk: quotations and lists", "special", 150, "quiz.special.",
+     "Characters come to life when they speak. Learn where the quotation marks and commas go when "
+     "somebody talks, and how to write lists, colons and other special punctuation."),
+    ("Study little stories", "stories", 100, "story.",
+     "Writers learn by reading. Listen to a story, and then answer 5 questions. Ask yourself: who is it "
+     "about, what do they want, and what gets in the way?"),
+    ("Study short stories", "shorts", 10, "short.",
+     "A short story is about one main thing that changes. Notice how it begins, and how soon the trouble starts. "
+     "Notice what the writer does not tell you."),
+    ("Study poems", "poems", 35, "poem.",
+     "A poem says a lot in a few words. Listen for rhyme, for rhythm, and for pictures made of words. "
+     "Then write one of your own with New Poem."),
+    ("Study song lyrics", "songs", 25, "song.",
+     "Songs repeat their most important words in the chorus. Listen for that. When you write a song in "
+     "Story Shelf, Add Verse and Add Chorus name the parts for you."),
+    ("Study short novels", "novels", 71, "novel.",
+     "A novel is built from chapters. Listen to how each chapter ends, and why you want to hear the next one. "
+     "Try to end your own chapters that way."),
+    ("Practice with your own writing", "shelf", 0, "shelf.",
+     "Hear your own works read aloud, answer questions about them, and type them again. Hearing your "
+     "writing is one of the best ways to find what you want to change. Nothing you wrote is changed there."),
+    ("Write something new", "write", 0, "",
+     "Now use what you learned. Start with one person who wants something. Write without stopping, "
+     "and fix it later. This step opens a new story here in Story Shelf."),
+]
+
+
+class Training:
+    """What a person has done in Training For Writers. This only reads its files."""
+
+    def __init__(self):
+        self.root = os.path.join(GLib.get_user_data_dir(), "SonaGroop", "TrainingForWritersWithSona")
+
+    def lines(self, *path):
+        try:
+            with open(os.path.join(self.root, *path), encoding="utf-8", errors="replace") as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def progress(self, name):
+        """The numbers that are kept for a person, or {} when there are none yet."""
+        name = " ".join(name.split())[:30].strip()
+        for ln in self.lines("storyshelf_names.txt"):
+            a, _, b = ln.partition("\t")
+            if a == name and b:
+                name = b.strip()
+        safe = "".join(c if re.match(r"[A-Za-z0-9-]", c) else "_" if c in " _" else "" for c in name) or "learner"
+        folder = next((d for d in self.folders() if d.lower() == safe.lower()), "")
+        out = {}
+        for ln in self.lines("learners", folder, "progress.txt") if folder else []:
+            k, _, v = ln.partition("=")
+            if v.strip().isdigit():
+                out[k] = int(v)
+        return out
+
+    def folders(self):
+        try:
+            return os.listdir(os.path.join(self.root, "learners"))
+        except OSError:
+            return []
+
+    @staticmethod
+    def done(progress, start):
+        """How many lessons of one step are finished."""
+        return sum(1 for k, v in progress.items()
+                   if v > 0 and start and k.startswith(start) and k[len(start):].isdigit())
 
 
 def work_key(w):
@@ -1651,13 +1748,14 @@ class Library(Gtk.ApplicationWindow):
 
         self.tabs = Gtk.Notebook(margin_start=8, margin_end=8)
         set_name(self.tabs, "Story Shelf tabs",
-                 "Alt 1 shows My Works, Alt 2 shows My Profile and Website, Alt 3 shows My Songs. "
-                 "Control Page Down moves to the next tab.")
+                 "Alt 1 shows My Works, Alt 2 shows My Profile and Website, Alt 3 shows My Songs, "
+                 "Alt 4 shows Training For Writers. Control Page Down moves to the next tab.")
         box.pack_start(self.tabs, True, True, 0)
         works_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6)
         self.tabs.append_page(works_box, Gtk.Label(label="My Works"))
         self.tabs.append_page(self.build_website_tab(), Gtk.Label(label="My Profile and Website"))
         self.tabs.append_page(self.build_songs_tab(), Gtk.Label(label="My Songs"))
+        self.tabs.append_page(self.build_training_tab(), Gtk.Label(label="Training For Writers"))
         self.tabs.connect("switch-page", self.on_tab)
 
         row = Gtk.Box(spacing=6, margin_start=8, margin_end=8)
@@ -1702,6 +1800,7 @@ class Library(Gtk.ApplicationWindow):
         self.status = Gtk.Label(xalign=0, margin_start=8, margin_bottom=6)
         box.pack_start(self.status, False, False, 0)
         self.connect("destroy", self.on_destroy)
+        self.connect("focus-in-event", self.on_back)
         self.show_all()
 
     # signing in
@@ -1811,6 +1910,8 @@ class Library(Gtk.ApplicationWindow):
             Gdk.ModifierType.MOD1_MASK)
         add(m, "My _Songs Tab (write and publish songs)", lambda: self.show_tab(2), Gdk.KEY_3,
             Gdk.ModifierType.MOD1_MASK)
+        add(m, "_Training For Writers Tab (a guide for writers, with lessons)", lambda: self.show_tab(3), Gdk.KEY_4,
+            Gdk.ModifierType.MOD1_MASK)
         m = top("_Library")
         add(m, "_Browse an Online Library...", self.browse, Gdk.KEY_b)
         m = top("_Tools")
@@ -1818,6 +1919,7 @@ class Library(Gtk.ApplicationWindow):
             Gdk.KEY_s, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
         add(m, "_Practice in Training For Writers (hear, answer and type the selected work)",
             self.practice, Gdk.KEY_t)
+        add(m, "_Training For Writers (a guide for writers, with lessons)", lambda: self.show_tab(3))
         m = top("_Help")
         add(m, "_Keyboard Help", self.help)
         return bar
@@ -1876,7 +1978,7 @@ class Library(Gtk.ApplicationWindow):
     def practice(self):
         tree = self.song_tree if self.tabs.get_current_page() == 2 else self.tree
         model, it = tree.get_selection().get_selected()
-        open_typing(self, model[it][0] if it else None)
+        open_typing(self, model[it][0] if it else None, person=self.name)
 
     def read(self):
         w = self.selected()
@@ -2273,6 +2375,78 @@ class Library(Gtk.ApplicationWindow):
                 "You have no songs yet. Choose New Song (Alt N) to write one. Name each part, "
                 "like [Verse 1] or [Chorus], and publish it to put it on your website.")
 
+    # the Training For Writers tab
+    def build_training_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+        self.guide_info = Gtk.Label(xalign=0, wrap=True, max_width_chars=80)
+        box.pack_start(self.guide_info, False, False, 0)
+        self.guide_model = Gtk.ListStore(str, str)
+        self.guide_tree = Gtk.TreeView(model=self.guide_model)
+        for i, t in enumerate(("Step", "Your progress")):
+            col = Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i)
+            col.set_resizable(True)
+            self.guide_tree.append_column(col)
+        for n, (step, *_rest) in enumerate(GUIDE, 1):
+            self.guide_model.append(["%d. %s" % (n, step), ""])
+        set_name(self.guide_tree, "Steps for writers",
+                 "15 steps. Enter starts the lessons of a step. Tab goes to the short guide for it.")
+        self.guide_tree.connect("row-activated", lambda *a: self.train())
+        self.guide_tree.get_selection().connect("changed", self.show_guide)
+        box.pack_start(labelled("_Steps for writers (Enter starts one):", self.guide_tree), False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.guide_tree)
+        box.pack_start(sw, True, True, 0)
+        self.guide_text = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, accepts_tab=False,
+                                       left_margin=8, right_margin=8, top_margin=6, bottom_margin=6)
+        set_name(self.guide_text, "Guide for this step")
+        box.pack_start(labelled("_Guide for this step:", self.guide_text), False, False, 0)
+        sw = Gtk.ScrolledWindow(min_content_height=110)
+        sw.add(self.guide_text)
+        box.pack_start(sw, False, False, 0)
+        bar = Gtk.Box(spacing=6)
+        for label, fn in [("Sta_rt This Step", lambda b: self.train()),
+                          ("_All My Progress and Grades", lambda b: self.open_training("progress")),
+                          ("_Open Training For Writers", lambda b: self.open_training())]:
+            b = Gtk.Button.new_with_mnemonic(label)
+            b.connect("clicked", fn)
+            bar.pack_start(b, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        self.guide_tree.set_cursor(Gtk.TreePath(0))
+        return box
+
+    def fill_training_tab(self):
+        got = Training().progress(self.name) if self.person else {}
+        lessons = 0
+        for row, (_step, page, count, start, _text) in zip(self.guide_model, GUIDE):
+            n = Training.done(got, start)
+            if start.startswith("quiz."):
+                lessons += n
+            what = "lessons" if start.startswith("quiz.") else "chapters" if page == "novels" else page
+            what = "short stories" if page == "shorts" else what
+            row[1] = "%d of %d %s finished" % (n, count, what) if count else ""
+        self.guide_info.set_text(
+            "Training For Writers is your guide to writing. It has 15 steps, from the keyboard to a story "
+            "of your own. Take them in any order. You finished %d of 1100 lessons." % lessons)
+
+    def guide_step(self):
+        model, it = self.guide_tree.get_selection().get_selected()
+        return GUIDE[model.get_path(it).get_indices()[0]] if it else GUIDE[0]
+
+    def show_guide(self, *a):
+        if hasattr(self, "guide_text"):
+            self.guide_text.get_buffer().set_text(self.guide_step()[4])
+
+    def train(self):
+        step, page = self.guide_step()[:2]
+        if page == "write":
+            self.new("story")
+        else:
+            self.open_training(page, step)
+
+    def open_training(self, page=None, step="Training For Writers"):
+        if open_typing(self, page=page, person=self.name):
+            self.say("Opening %s in its own window" % step)
+
     # the My Website tab
     def build_website_tab(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
@@ -2487,7 +2661,7 @@ class Library(Gtk.ApplicationWindow):
 
     def show_tab(self, n):
         self.tabs.set_current_page(n)
-        (self.tree, self.site_entry, self.song_tree)[n].grab_focus()
+        (self.tree, self.site_entry, self.song_tree, self.guide_tree)[n].grab_focus()
 
     def on_tab(self, nb, child, n):
         if n == 2:
@@ -2496,6 +2670,15 @@ class Library(Gtk.ApplicationWindow):
         if n == 1:
             self.fill_website_tab()
             self.say(self.site_info.get_text())
+        if n == 3:
+            self.fill_training_tab()
+            self.say("Training For Writers, 15 steps")
+
+    def on_back(self, *a):
+        """Coming back from the lessons: show what was finished."""
+        if self.person and self.tabs.get_current_page() == 3:
+            self.fill_training_tab()
+        return False
 
     def show_link(self, first=False):
         """Control L, and after the first upload: show the My Website tab."""
@@ -2558,6 +2741,8 @@ class Library(Gtk.ApplicationWindow):
                 "Alt 2, or Control L, opens the My Profile and Website tab with your own website link, which has your "
                 "name in it, and a link to each of your published works. Alt 1 goes back to My Works. "
                 "Alt 3 opens the My Songs tab, where you write, publish and read your songs. "
+                "Alt 4 opens the Training For Writers tab, a guide with 15 steps and talking lessons. "
+                "Enter starts a step, and Tab goes to the short guide for it. "
                 "In a song, Add Verse, Add Chorus and Add Bridge name each part of the song. "
                 "Control B browses an online library. "
                 "Publish, Set Up the Backup Website puts a second copy of the whole library on "
